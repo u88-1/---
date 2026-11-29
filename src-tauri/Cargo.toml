@@ -1,6 +1,6 @@
 [package]
 name = "dicta-summarizer"
-version = "0.1.0"
+version = "0.2.0"
 description = "מסכם מסמכים מקומי מבוסס DictaLM"
 edition = "2021"
 
@@ -17,6 +17,7 @@ tokio = { version = "1", features = ["time"] }
 futures-util = "0.3"
 zip = "2"
 quick-xml = "0.36"
+sysinfo = "0.32"
 
 [profile.release]
 opt-level = "s"

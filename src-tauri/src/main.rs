@@ -46,6 +46,8 @@ struct Status {
     loaded_model: String,
     models: Vec<ModelInfo>,
     data_dir: String,
+    ram_total: u64,
+    ram_free: u64,
 }
 
 #[derive(Serialize)]
@@ -275,7 +277,11 @@ fn get_status(app: AppHandle, state: State<'_, AppState>) -> Result<Status, Stri
     } else {
         String::new()
     };
+    let mut sys = sysinfo::System::new();
+    sys.refresh_memory();
     Ok(Status {
+        ram_total: sys.total_memory(),
+        ram_free: sys.available_memory(),
         engine_installed: engine,
         server_running: running,
         loaded_model: loaded,
@@ -555,6 +561,42 @@ fn save_text(path: String, content: String) -> Result<(), String> {
     fs::write(path, content).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn save_docx(path: String, content: String) -> Result<(), String> {
+    use zip::write::SimpleFileOptions;
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let mut body = String::new();
+    for line in content.lines() {
+        if line.trim().is_empty() {
+            body.push_str("<w:p/>");
+        } else {
+            body.push_str(&format!(
+                "<w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rFonts w:ascii=\"Arial\" w:hAnsi=\"Arial\" w:cs=\"Arial\"/><w:rtl/><w:sz w:val=\"26\"/><w:szCs w:val=\"26\"/></w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>",
+                esc(line)
+            ));
+        }
+    }
+    let doc = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>{body}</w:body></w:document>"
+    );
+    let ct = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#;
+    let rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
+
+    let file = fs::File::create(&path).map_err(|e| e.to_string())?;
+    let mut z = zip::ZipWriter::new(file);
+    let o = SimpleFileOptions::default();
+    for (name, data) in [
+        ("[Content_Types].xml", ct.to_string()),
+        ("_rels/.rels", rels.to_string()),
+        ("word/document.xml", doc),
+    ] {
+        z.start_file(name, o).map_err(|e| e.to_string())?;
+        z.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    z.finish().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -571,7 +613,8 @@ fn main() {
             stop_server,
             chat,
             read_document,
-            save_text
+            save_text,
+            save_docx
         ])
         .build(tauri::generate_context!())
         .expect("שגיאה בבניית היישום")

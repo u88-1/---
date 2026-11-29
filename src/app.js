@@ -3,9 +3,15 @@ const { listen } = window.__TAURI__.event;
 const { open, save } = window.__TAURI__.dialog;
 
 const $ = (s) => document.querySelector(s);
-const S = { status: null, ctx: 8192, running: false, cancel: false, repo: "", busy: false };
+const S = { status: null, ctx: 8192, busy: false, quick: false, cancel: false, presetsDone: false };
+
+const PRESETS = [
+  { id: "12b", repo: "dicta-il/DictaLM-3.0-Nemotron-12B-Instruct-GGUF", title: "DictaLM 3.0 · 12B", desc: "איכות גבוהה. כ-7.5GB, מתאים למחשב עם 16GB זיכרון ומעלה." },
+  { id: "7b", repo: "dicta-il/dictalm2.0-instruct-GGUF", title: "DictaLM 2.0 · 7B", desc: "קל ומהיר יותר. כ-4.4GB, מתאים גם למחשב עם 8GB זיכרון." },
+];
 
 // ---------- עזרים ----------
+const GB = 1024 ** 3;
 const fmt = (b) => {
   if (!b) return "";
   const u = ["B", "KB", "MB", "GB"];
@@ -32,89 +38,170 @@ function toast(msg, isErr = false) {
   t.textContent = String(msg);
   t.className = "toast" + (isErr ? " err" : "");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.add("hidden"), isErr ? 9000 : 3500);
+  toastTimer = setTimeout(() => t.classList.add("hidden"), isErr ? 10000 : 3500);
 }
 
 function setProg(box, text, done, total) {
   const el = $(box);
   el.classList.remove("hidden");
-  const bar = el.querySelector(".bar");
-  bar.classList.toggle("indet", !total);
+  el.querySelector(".bar").classList.toggle("indet", !total);
   el.querySelector("i").style.width = total ? Math.min(100, (done / total) * 100) + "%" : "";
   el.querySelector("span").textContent = text;
 }
 const hideProg = (box) => $(box).classList.add("hidden");
 
-// ---------- טאבים ----------
+// ---------- ניווט ----------
 function showTab(name) {
-  document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+  document.querySelectorAll(".nav").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === "tab-" + name));
 }
-document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
-$("#goModels").addEventListener("click", () => showTab("models"));
+document.querySelectorAll(".nav").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+
+// בקרי בחירה (segmented)
+document.querySelectorAll(".seg").forEach((seg) =>
+  seg.addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    seg.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+  })
+);
+const segVal = (id) => document.querySelector(`#${id} button.on`).dataset.v;
 
 // ---------- סטטוס ----------
 async function refresh() {
   const st = await invoke("get_status");
   S.status = st;
+
   const pill = $("#pill");
   if (st.server_running && st.loaded_model) {
     pill.className = "pill on";
-    pill.textContent = "טעון: " + st.loaded_model.replace(/\.gguf$/i, "");
+    pill.textContent = "מוכן: " + st.loaded_model.replace(/\.gguf$/i, "");
   } else {
     pill.className = "pill off";
     pill.textContent = "אין מודל טעון";
   }
-  $("#banner").classList.toggle("hidden", st.server_running);
+  $("#ram").textContent = st.ram_total ? `זיכרון: ${(st.ram_total / GB).toFixed(0)}GB, פנוי ${(st.ram_free / GB).toFixed(1)}GB` : "";
+
   $("#engState").textContent = st.engine_installed ? "המנוע מותקן" : "המנוע עדיין לא מותקן";
   $("#engBtn").textContent = st.engine_installed ? "עדכן מנוע" : "הורד והתקן מנוע";
   $("#dataDir").textContent = "תיקיית נתונים: " + st.data_dir;
   $("#unloadBtn").classList.toggle("hidden", !st.server_running);
+
+  renderSetup();
   renderLocal();
 }
 
-function renderLocal() {
-  const ul = $("#local");
-  ul.replaceChildren();
-  const st = S.status;
-  if (!st.models.length) {
-    ul.append(h("li", {}, h("span", { class: "muted" }, "עדיין לא הורדו מודלים")));
-    return;
-  }
-  for (const m of st.models) {
-    const loaded = st.server_running && st.loaded_model === m.name;
-    ul.append(
-      h("li", { class: loaded ? "sel" : "" },
-        h("span", { class: "name", title: m.name }, m.name),
-        h("span", { class: "meta" }, fmt(m.size)),
-        h("span", { class: "acts" },
-          h("button", { class: "primary", disabled: S.busy ? "" : null, onclick: () => loadModel(m.name) }, loaded ? "טען מחדש" : "טען"),
-          h("button", { class: "danger", onclick: () => removeModel(m.name) }, "מחק"))
-      )
+// ---------- הכנה ראשונית ----------
+function renderPresets() {
+  if (S.presetsDone) return;
+  S.presetsDone = true;
+  const big = (S.status.ram_total || 0) >= 15 * GB;
+  const box = $("#presets");
+  PRESETS.forEach((p) => {
+    const checked = big ? p.id === "12b" : p.id === "7b";
+    box.append(
+      h("label", { class: "preset" },
+        h("input", { type: "radio", name: "preset", value: p.id, checked: checked ? "" : null }),
+        h("b", {}, p.title, checked ? " (מומלץ למחשב שלך)" : ""),
+        h("span", { class: "muted" }, p.desc))
     );
+  });
+}
+
+function stepState(id, state) {
+  const li = $("#st-" + id);
+  li.className = state;
+}
+
+function renderSetup() {
+  const st = S.status;
+  const card = $("#setup");
+  card.classList.toggle("hidden", st.server_running);
+  if (st.server_running) return;
+  renderPresets();
+  if (!S.quick) {
+    stepState("engine", st.engine_installed ? "done" : "");
+    stepState("model", st.models.length ? "done" : "");
+    stepState("load", "");
+    $("#quickBtn").textContent = st.engine_installed && st.models.length ? "טען את המודל" : "הכן הכול אוטומטית";
+    $("#quickBtn").disabled = false;
   }
 }
+
+async function quickSetup() {
+  if (S.quick || S.busy) return;
+  S.quick = true; S.busy = true; S.cancel = false;
+  $("#quickBtn").disabled = true;
+  $("#setupMsg").textContent = "";
+  const preset = PRESETS.find((p) => p.id === document.querySelector("input[name=preset]:checked").value);
+  try {
+    if (!S.status.engine_installed) {
+      stepState("engine", "now");
+      setProg("#setupProg", "מוריד מנוע…", 0, 0);
+      await invoke("install_engine", { variant: "vulkan" });
+      await refresh();
+    }
+    stepState("engine", "done");
+
+    let name = S.status.models.length ? S.status.models[0].name : null;
+    if (!S.status.models.length || (preset && !modelMatchesPreset(preset))) {
+      stepState("model", "now");
+      setProg("#setupProg", "מחפש את הגרסה המתאימה…", 0, 0);
+      const files = await invoke("list_repo_files", { repo: preset.repo });
+      const f = files.find((x) => /Q4_K_M/i.test(x.name)) || files[0];
+      if (!f) throw new Error("לא נמצא קובץ מודל במאגר");
+      name = f.name.replace(/\//g, "__");
+      if (!S.status.models.some((m) => m.name === name)) {
+        await invoke("download_model", { repo: preset.repo, file: f.name });
+        await refresh();
+      }
+    }
+    stepState("model", "done");
+
+    stepState("load", "now");
+    setProg("#setupProg", "טוען את המודל לזיכרון… (יכול לקחת דקה)", 0, 0);
+    await doLoad(name);
+    stepState("load", "done");
+    toast("הכול מוכן. אפשר לסכם!");
+  } catch (e) {
+    $("#setupMsg").textContent = "ההכנה לא הושלמה. אפשר ללחוץ שוב כדי להמשיך.";
+    toast(e, true);
+  }
+  S.quick = false; S.busy = false;
+  hideProg("#setupProg");
+  await refresh();
+}
+
+// האם קיים מודל מקומי שמתאים לבחירה (לפי שם המאגר)
+function modelMatchesPreset(p) {
+  const key = p.id === "12b" ? /nemotron|12b/i : /dictalm2/i;
+  return S.status.models.some((m) => key.test(m.name));
+}
+
+$("#quickBtn").addEventListener("click", quickSetup);
+$("#cancelSetup").addEventListener("click", () => invoke("cancel_download"));
 
 // ---------- התקדמות הורדות ----------
 listen("progress", (ev) => {
   const p = ev.payload;
-  const box = p.id === "engine" ? "#engProg" : "#modProg";
-  const txt = p.total ? `${p.phase}: ${fmt(p.downloaded)} / ${fmt(p.total)}` : p.phase;
-  setProg(box, txt, p.downloaded, p.total);
+  const txt = p.total ? `${p.phase}: ${fmt(p.downloaded)} מתוך ${fmt(p.total)}` : p.phase;
+  if (S.quick) setProg("#setupProg", txt, p.downloaded, p.total);
+  else setProg(p.id === "engine" ? "#engProg" : "#modProg", txt, p.downloaded, p.total);
 });
 
 // ---------- מנוע ----------
 $("#engBtn").addEventListener("click", async () => {
+  if (S.busy) return;
+  S.busy = true;
   $("#engBtn").disabled = true;
   setProg("#engProg", "מתחיל…", 0, 0);
   try {
     const tag = await invoke("install_engine", { variant: $("#variant").value });
     toast("המנוע הותקן (" + tag + ")");
-  } catch (e) {
-    toast(e, true);
-  }
+  } catch (e) { toast(e, true); }
   hideProg("#engProg");
   $("#engBtn").disabled = false;
+  S.busy = false;
   refresh();
 });
 
@@ -132,20 +219,15 @@ async function search() {
       ul.append(
         h("li", { class: "pick", onclick: () => openRepo(r.id) },
           h("span", { class: "name", title: r.id }, r.id),
-          h("span", { class: "meta" }, "↓ " + (r.downloads ?? 0).toLocaleString()))
+          h("span", { class: "meta" }, "הורדות: " + (r.downloads ?? 0).toLocaleString()))
       );
     }
-  } catch (e) {
-    ul.replaceChildren();
-    toast(e, true);
-  }
+  } catch (e) { ul.replaceChildren(); toast(e, true); }
 }
 $("#searchBtn").addEventListener("click", search);
 $("#q").addEventListener("keydown", (e) => e.key === "Enter" && search());
-$("#presetBtn").addEventListener("click", () => openRepo("dicta-il/DictaLM-3.0-Nemotron-12B-Instruct-GGUF"));
 
 async function openRepo(repo) {
-  S.repo = repo;
   $("#repoTitle").textContent = repo;
   $("#repoTitle").style.direction = "ltr";
   const ul = $("#files");
@@ -158,15 +240,13 @@ async function openRepo(repo) {
       ul.append(
         h("li", {},
           h("span", { class: "name", title: f.name }, f.name),
-          h("span", { class: "meta" }, fmt(f.size)),
           h("span", { class: "acts" },
+            /Q4_K_M/i.test(f.name) ? h("span", { class: "tag" }, "מומלץ") : "",
+            h("span", { class: "meta" }, fmt(f.size)),
             h("button", { class: "primary", onclick: () => downloadModel(repo, f.name) }, "הורד")))
       );
     }
-  } catch (e) {
-    ul.replaceChildren();
-    toast(e, true);
-  }
+  } catch (e) { ul.replaceChildren(); toast(e, true); }
 }
 
 async function downloadModel(repo, file) {
@@ -175,10 +255,8 @@ async function downloadModel(repo, file) {
   setProg("#modProg", "מתחיל…", 0, 0);
   try {
     await invoke("download_model", { repo, file });
-    toast("המודל הורד. אפשר לטעון אותו מהרשימה למטה");
-  } catch (e) {
-    toast(e, true);
-  }
+    toast("המודל הורד. אפשר לטעון אותו מהרשימה שלמטה");
+  } catch (e) { toast(e, true); }
   S.busy = false;
   hideProg("#modProg");
   refresh();
@@ -191,20 +269,40 @@ async function removeModel(name) {
   refresh();
 }
 
+function renderLocal() {
+  const ul = $("#local");
+  ul.replaceChildren();
+  const st = S.status;
+  if (!st.models.length) {
+    ul.append(h("li", {}, h("span", { class: "muted" }, "עדיין לא הורדו מודלים")));
+    return;
+  }
+  for (const m of st.models) {
+    const loaded = st.server_running && st.loaded_model === m.name;
+    const tight = st.ram_total && m.size * 1.3 > st.ram_total;
+    ul.append(
+      h("li", { class: loaded ? "sel" : "" },
+        h("span", { class: "name", title: m.name }, m.name),
+        h("span", { class: "acts" },
+          tight ? h("span", { class: "note" }, "ייתכן שאין מספיק זיכרון") : "",
+          h("span", { class: "meta" }, fmt(m.size)),
+          h("button", { class: "primary", onclick: () => loadModel(m.name) }, loaded ? "טען מחדש" : "טען"),
+          h("button", { class: "danger", onclick: () => removeModel(m.name) }, "מחק")))
+    );
+  }
+}
+
+async function doLoad(name) {
+  const ctx = +$("#ctx").value;
+  await invoke("start_server", { model: name, ctx, gpuLayers: +$("#ngl").value });
+  S.ctx = ctx;
+}
 async function loadModel(name) {
   if (S.busy) return;
   S.busy = true;
-  renderLocal();
-  const ctx = +$("#ctx").value;
   $("#pill").className = "pill off";
   $("#pill").textContent = "טוען מודל… (יכול לקחת דקה)";
-  try {
-    await invoke("start_server", { model: name, ctx, gpuLayers: +$("#ngl").value });
-    S.ctx = ctx;
-    toast("המודל נטען ומוכן לסיכום");
-  } catch (e) {
-    toast(e, true);
-  }
+  try { await doLoad(name); toast("המודל נטען ומוכן לסיכום"); } catch (e) { toast(e, true); }
   S.busy = false;
   refresh();
 }
@@ -212,25 +310,41 @@ $("#unloadBtn").addEventListener("click", async () => { await invoke("stop_serve
 
 // ---------- מסמך ----------
 function updateCount() {
-  $("#docCount").textContent = $("#docText").value.length.toLocaleString() + " תווים";
+  const n = $("#docText").value.length;
+  $("#docCount").textContent = n.toLocaleString() + " תווים";
 }
 $("#docText").addEventListener("input", updateCount);
 
-$("#pickFile").addEventListener("click", async () => {
+async function loadPath(path) {
   try {
-    const path = await open({
-      multiple: false,
-      filters: [{ name: "מסמכים", extensions: ["docx", "txt", "md"] }],
-    });
-    if (!path) return;
     const text = await invoke("read_document", { path });
     $("#docText").value = text.replace(/\n{3,}/g, "\n\n").trim();
-    $("#fileInfo").textContent = String(path).split(/[\\/]/).pop();
+    const name = String(path).split(/[\\/]/).pop();
+    $("#dropTitle").textContent = name;
+    $("#fileInfo").textContent = "נטען. אפשר להחליף קובץ בלחיצה";
+    $("#drop").classList.add("has");
     updateCount();
-  } catch (e) {
-    toast(e, true);
-  }
-});
+  } catch (e) { toast(e, true); }
+}
+
+async function pickFile() {
+  const path = await open({ multiple: false, filters: [{ name: "מסמכים", extensions: ["docx", "txt", "md"] }] });
+  if (path) loadPath(path);
+}
+$("#drop").addEventListener("click", pickFile);
+$("#drop").addEventListener("keydown", (e) => (e.key === "Enter" || e.key === " ") && pickFile());
+
+// גרירת קובץ לחלון
+try {
+  window.__TAURI__.webview.getCurrentWebview().onDragDropEvent((ev) => {
+    const t = ev.payload.type;
+    if (t === "over" || t === "enter") $("#drop").classList.add("over");
+    else if (t === "drop") {
+      $("#drop").classList.remove("over");
+      if (ev.payload.paths?.length) { showTab("summary"); loadPath(ev.payload.paths[0]); }
+    } else $("#drop").classList.remove("over");
+  });
+} catch (_) { /* הגרירה אינה חובה */ }
 
 // ---------- סיכום (Map-Reduce) ----------
 const LEN = {
@@ -266,31 +380,36 @@ function splitChunks(text, max) {
   push();
   return chunks;
 }
-
 function check() { if (S.cancel) throw new Error("__cancel__"); }
+
+function setOut(text, empty) {
+  const o = $("#out");
+  o.textContent = text;
+  o.classList.toggle("empty", !!empty);
+  const has = !empty && !!text;
+  $("#copyBtn").disabled = $("#saveBtn").disabled = $("#saveDocxBtn").disabled = !has;
+}
 
 async function summarize() {
   const text = $("#docText").value.trim();
-  if (!text) return toast("אין טקסט לסיכום", true);
-  if (!S.status?.server_running) return toast("קודם צריך לטעון מודל", true);
+  if (!text) return toast("אין טקסט לסיכום. בחר קובץ או הדבק טקסט", true);
+  if (!S.status?.server_running) return toast("קודם צריך להכין ולטעון מודל (ההכנה מופיעה בראש המסך)", true);
 
-  const len = LEN[$("#optLen").value];
-  const style = STYLE[$("#optStyle").value];
+  const len = LEN[segVal("optLen")];
+  const style = STYLE[segVal("optStyle")];
   const focus = $("#optFocus").value.trim();
   const finalRules = `${len.ins} ${style}${focus ? " שים דגש מיוחד על: " + focus + "." : ""}`;
-
-  // מספר התווים שנכנס בחלון ההקשר (עברית ≈ 1.8 תווים לטוקן, בזהירות)
   const chunkChars = Math.max(3000, Math.floor((S.ctx - 1800 - len.tok) * 1.8));
 
-  S.running = true; S.cancel = false;
+  const t0 = Date.now();
+  S.cancel = false; S.busy = true;
   $("#runBtn").disabled = true;
   $("#stopBtn").classList.remove("hidden");
-  $("#copyBtn").disabled = $("#saveBtn").disabled = true;
-  $("#out").textContent = "";
+  setOut("", true);
+  $("#outMeta").textContent = "";
 
   try {
-    let work = text;
-    let round = 0;
+    let work = text, round = 0;
     while (work.length > chunkChars && round < 4) {
       round++;
       const chunks = splitChunks(work, chunkChars);
@@ -298,56 +417,57 @@ async function summarize() {
       for (let i = 0; i < chunks.length; i++) {
         check();
         setProg("#sumProg", `סבב ${round}: מסכם חלק ${i + 1} מתוך ${chunks.length}`, i, chunks.length + 1);
-        const r = await invoke("chat", {
+        partial.push(await invoke("chat", {
           system: SYSTEM,
           user: `סכם בקצרה ובדיוק את קטע המסמך הבא (חלק ${i + 1} מתוך ${chunks.length}). שמור על כל העובדות, השמות והמספרים החשובים.\n\n${chunks[i]}`,
           maxTokens: 700,
-        });
-        partial.push(r);
+        }));
       }
       work = partial.join("\n\n");
     }
-
     check();
     setProg("#sumProg", "מנסח את הסיכום הסופי…", 0, 0);
     const final = await invoke("chat", {
       system: SYSTEM,
-      user:
-        (round > 0
-          ? "להלן סיכומי ביניים של חלקים שונים ממסמך אחד. אחד אותם לסיכום אחד קוהרנטי, ללא כפילויות. "
-          : "סכם את המסמך הבא. ") +
-        finalRules +
-        "\n\n" + work,
+      user: (round > 0
+        ? "להלן סיכומי ביניים של חלקים שונים ממסמך אחד. אחד אותם לסיכום אחד קוהרנטי, ללא כפילויות. "
+        : "סכם את המסמך הבא. ") + finalRules + "\n\n" + work,
       maxTokens: len.tok,
     });
-    $("#out").textContent = final;
-    $("#copyBtn").disabled = $("#saveBtn").disabled = !final;
+    setOut(final, !final);
+    $("#outMeta").textContent = `הסיכום הושלם תוך ${Math.round((Date.now() - t0) / 1000)} שניות. כדאי לבדוק מספרים ושמות מול המקור.`;
   } catch (e) {
-    if (String(e).includes("__cancel__") || String(e.message || "").includes("__cancel__")) toast("הסיכום הופסק");
-    else toast(e, true);
+    if (String(e?.message || e).includes("__cancel__")) { toast("הסיכום הופסק"); setOut("", true); $("#out").textContent = "הסיכום הופסק."; }
+    else { toast(e, true); setOut("", true); }
   }
   hideProg("#sumProg");
-  S.running = false;
+  S.busy = false;
   $("#runBtn").disabled = false;
   $("#stopBtn").classList.add("hidden");
 }
-
 $("#runBtn").addEventListener("click", summarize);
 $("#stopBtn").addEventListener("click", () => { S.cancel = true; toast("עוצר בסיום השלב הנוכחי…"); });
 
+// ---------- ייצוא ----------
 $("#copyBtn").addEventListener("click", async () => {
   await navigator.clipboard.writeText($("#out").textContent);
-  toast("הועתק");
+  toast("הסיכום הועתק");
 });
 $("#saveBtn").addEventListener("click", async () => {
   try {
-    const path = await save({ defaultPath: "סיכום.txt", filters: [{ name: "טקסט", extensions: ["txt"] }] });
+    const path = await save({ defaultPath: "סיכום.txt", filters: [{ name: "קובץ טקסט", extensions: ["txt"] }] });
     if (!path) return;
     await invoke("save_text", { path, content: $("#out").textContent });
     toast("נשמר");
-  } catch (e) {
-    toast(e, true);
-  }
+  } catch (e) { toast(e, true); }
+});
+$("#saveDocxBtn").addEventListener("click", async () => {
+  try {
+    const path = await save({ defaultPath: "סיכום.docx", filters: [{ name: "מסמך Word", extensions: ["docx"] }] });
+    if (!path) return;
+    await invoke("save_docx", { path, content: $("#out").textContent });
+    toast("נשמר כקובץ Word");
+  } catch (e) { toast(e, true); }
 });
 
 refresh();

@@ -13,20 +13,23 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-      - name: Install tauri-cli
-        run: cargo install tauri-cli --version "^2" --locked
+      - name: Install dependencies
+        run: npm install
       - name: Generate icons
-        run: cargo tauri icon app-icon.png
+        run: npx tauri icon app-icon.png
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tauriScript: cargo tauri
+          tauriScript: npx tauri
           tagName: ${{ github.ref_name }}
           releaseName: "מסכם מסמכים ${{ github.ref_name }}"
-          releaseBody: "הורד את קובץ ה-setup.exe, התקן והפעל."
+          releaseBody: "להורדה: קובץ ה-setup.exe. מתקינים, מפעילים ולוחצים על 'הכן הכול אוטומטית'."
           releaseDraft: false

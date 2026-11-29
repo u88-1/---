@@ -7,87 +7,113 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header>
-    <div class="brand">מסכם מסמכים</div>
+<div class="app">
+
+  <aside class="side">
+    <div class="logo">
+      <span class="mark">מ</span>
+      <div><b>מסכם מסמכים</b><small>פועל על המחשב שלך, ללא שליחת מידע החוצה</small></div>
+    </div>
     <nav>
-      <button class="tab active" data-tab="summary">סיכום</button>
-      <button class="tab" data-tab="models">מודלים ומנוע</button>
+      <button class="nav active" data-tab="summary">סיכום מסמך</button>
+      <button class="nav" data-tab="models">מודלים ומנוע</button>
+      <button class="nav" data-tab="help">עזרה והוראות</button>
     </nav>
-    <div id="pill" class="pill off">אין מודל טעון</div>
-  </header>
+    <div class="side-status">
+      <div id="pill" class="pill off">אין מודל טעון</div>
+      <div id="ram" class="small"></div>
+    </div>
+  </aside>
 
   <main>
-    <!-- ========== סיכום ========== -->
+    <!-- ================= סיכום ================= -->
     <section id="tab-summary" class="view active">
-      <div id="banner" class="banner hidden">
-        לא נטען מודל. <button class="link" id="goModels">עבור למודלים ומנוע</button>
+      <h1>סיכום מסמך</h1>
+
+      <div id="setup" class="card setup hidden">
+        <h2>לפני הסיכום הראשון: הכנה חד-פעמית</h2>
+        <p class="muted">התוכנה מורידה ומכינה הכול בעצמה. זה לוקח כמה דקות, והורדה שנקטעה ממשיכה מהמקום שבו נעצרה.</p>
+        <ol class="steps">
+          <li id="st-engine"><i></i><span>מנוע ההרצה</span></li>
+          <li id="st-model"><i></i><span>מודל השפה</span></li>
+          <li id="st-load"><i></i><span>טעינה לזיכרון</span></li>
+        </ol>
+        <div class="presets" id="presets"></div>
+        <div class="row">
+          <button class="primary big" id="quickBtn">הכן הכול אוטומטית</button>
+          <span id="setupMsg" class="muted"></span>
+        </div>
+        <div id="setupProg" class="prog hidden"><div class="bar"><i></i></div><span></span><button id="cancelSetup" class="ghost">בטל</button></div>
       </div>
 
-      <div class="grid">
-        <div class="col">
+      <div class="work">
+        <div class="stack">
           <div class="card">
-            <h2>המסמך</h2>
-            <div class="row">
-              <button class="primary" id="pickFile">בחר קובץ Word</button>
-              <span id="fileInfo" class="muted">docx או txt</span>
+            <div id="drop" class="drop" tabindex="0" role="button" aria-label="בחירת קובץ">
+              <svg viewBox="0 0 48 48" width="44" height="44" aria-hidden="true"><path d="M12 4h17l9 9v31H12z" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/><path d="M29 4v9h9M18 24h14M18 30h14M18 36h8" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>
+              <b id="dropTitle">גרור לכאן קובץ Word</b>
+              <span class="muted" id="fileInfo">או לחץ לבחירת קובץ (docx, txt)</span>
             </div>
-            <textarea id="docText" placeholder="אפשר גם להדביק כאן טקסט ישירות"></textarea>
+            <label class="block">או הדבק טקסט
+              <textarea id="docText" placeholder="הטקסט של המסמך יופיע כאן, וגם אפשר לערוך אותו"></textarea>
+            </label>
             <div class="muted small" id="docCount">0 תווים</div>
           </div>
 
           <div class="card">
-            <h2>אפשרויות סיכום</h2>
-            <div class="fields">
-              <label>אורך
-                <select id="optLen">
-                  <option value="short">קצר</option>
-                  <option value="medium" selected>בינוני</option>
-                  <option value="long">מפורט</option>
-                </select>
-              </label>
-              <label>סגנון
-                <select id="optStyle">
-                  <option value="paragraph">פסקאות</option>
-                  <option value="bullets" selected>נקודות</option>
-                  <option value="key">נקודות מפתח עם כותרות</option>
-                  <option value="actions">משימות והחלטות</option>
-                </select>
-              </label>
+            <div class="opt">
+              <span class="lbl">אורך הסיכום</span>
+              <div class="seg" id="optLen">
+                <button data-v="short">קצר</button>
+                <button data-v="medium" class="on">בינוני</button>
+                <button data-v="long">מפורט</button>
+              </div>
             </div>
-            <label class="block">התמקדות (לא חובה)
+            <div class="opt">
+              <span class="lbl">צורת הסיכום</span>
+              <div class="seg wrap" id="optStyle">
+                <button data-v="paragraph">פסקאות</button>
+                <button data-v="bullets" class="on">נקודות</button>
+                <button data-v="key">נקודות מפתח</button>
+                <button data-v="actions">משימות והחלטות</button>
+              </div>
+            </div>
+            <label class="block">להתמקד בנושא מסוים (לא חובה)
               <input id="optFocus" type="text" placeholder="למשל: היבטים כספיים, לוחות זמנים">
             </label>
             <div class="row">
-              <button class="primary" id="runBtn">סכם</button>
+              <button class="primary big" id="runBtn">סכם את המסמך</button>
               <button id="stopBtn" class="hidden">עצור</button>
             </div>
             <div id="sumProg" class="prog hidden"><div class="bar"><i></i></div><span></span></div>
           </div>
         </div>
 
-        <div class="col">
-          <div class="card tall">
-            <div class="row between">
-              <h2>הסיכום</h2>
-              <div class="row">
-                <button id="copyBtn" disabled>העתק</button>
-                <button id="saveBtn" disabled>שמור כקובץ</button>
-              </div>
+        <div class="card result">
+          <div class="row between">
+            <h2>הסיכום</h2>
+            <div class="row">
+              <button id="copyBtn" disabled>העתק</button>
+              <button id="saveDocxBtn" disabled>שמור כ-Word</button>
+              <button id="saveBtn" disabled>שמור כטקסט</button>
             </div>
-            <div id="out" class="out" dir="auto">הסיכום יופיע כאן.</div>
           </div>
+          <div id="out" class="out empty" dir="auto">הסיכום יופיע כאן אחרי שתלחץ על "סכם את המסמך".</div>
+          <div id="outMeta" class="muted small"></div>
         </div>
       </div>
     </section>
 
-    <!-- ========== מודלים ========== -->
+    <!-- ================= מודלים ================= -->
     <section id="tab-models" class="view">
+      <h1>מודלים ומנוע</h1>
+
       <div class="card">
-        <h2>1. מנוע ההרצה (llama.cpp)</h2>
-        <p class="muted">המנוע מריץ את המודל על המחשב שלך. מורידים אותו פעם אחת.</p>
+        <h2>מנוע ההרצה</h2>
+        <p class="muted">המנוע (llama.cpp) מריץ את המודל על המחשב שלך. מורידים אותו פעם אחת.</p>
         <div class="row">
           <select id="variant">
-            <option value="vulkan">Vulkan (כרטיס מסך)</option>
+            <option value="vulkan">עם כרטיס מסך (Vulkan)</option>
             <option value="cpu">מעבד בלבד (CPU)</option>
           </select>
           <button class="primary" id="engBtn">הורד והתקן מנוע</button>
@@ -97,49 +123,86 @@
       </div>
 
       <div class="card">
-        <h2>2. הורדת מודל</h2>
+        <h2>הורדת מודל</h2>
         <div class="row">
           <input id="q" type="text" value="DictaLM" placeholder="חיפוש ב-Hugging Face">
           <button class="primary" id="searchBtn">חפש</button>
-          <button id="presetBtn">DictaLM 3.0 12B Instruct</button>
         </div>
         <div class="split">
-          <ul id="results" class="list"></ul>
           <div>
-            <div id="repoTitle" class="muted">בחר מודל מהרשימה כדי לראות את הגרסאות הזמינות.</div>
+            <div class="muted small">תוצאות חיפוש</div>
+            <ul id="results" class="list"></ul>
+          </div>
+          <div>
+            <div id="repoTitle" class="muted small">בחר מודל מהרשימה כדי לראות את הגרסאות הזמינות</div>
             <ul id="files" class="list"></ul>
           </div>
         </div>
-        <div id="modProg" class="prog hidden"><div class="bar"><i></i></div><span></span><button id="cancelDl">בטל</button></div>
+        <div id="modProg" class="prog hidden"><div class="bar"><i></i></div><span></span><button id="cancelDl" class="ghost">בטל</button></div>
       </div>
 
       <div class="card">
-        <h2>3. מודלים שהורדו וטעינה</h2>
-        <div class="fields">
-          <label>גודל הקשר
+        <h2>מודלים שהורדו</h2>
+        <div class="row">
+          <label class="inl">גודל הקשר
             <select id="ctx">
-              <option value="4096">4096</option>
-              <option value="8192" selected>8192</option>
+              <option value="4096">4096 (חסכוני)</option>
+              <option value="8192" selected>8192 (מומלץ)</option>
               <option value="16384">16384</option>
-              <option value="32768">32768</option>
+              <option value="32768">32768 (דורש הרבה זיכרון)</option>
             </select>
           </label>
-          <label>שכבות ב-GPU
+          <label class="inl">שימוש בכרטיס המסך
             <select id="ngl">
-              <option value="99" selected>הכול (מהיר)</option>
-              <option value="20">חלקי (20)</option>
-              <option value="0">ללא (CPU)</option>
+              <option value="99" selected>מלא (מהיר)</option>
+              <option value="20">חלקי</option>
+              <option value="0">ללא (מעבד בלבד)</option>
             </select>
           </label>
         </div>
         <ul id="local" class="list"></ul>
-        <div class="row"><button id="unloadBtn" class="hidden">פרוק מודל מהזיכרון</button></div>
+        <div class="row"><button id="unloadBtn" class="hidden">פרוק את המודל מהזיכרון</button></div>
         <div class="muted small" id="dataDir"></div>
       </div>
     </section>
-  </main>
 
-  <div id="toast" class="toast hidden"></div>
-  <script src="app.js"></script>
+    <!-- ================= עזרה ================= -->
+    <section id="tab-help" class="view">
+      <h1>עזרה והוראות הפעלה</h1>
+      <div class="card help">
+        <h2>התחלה מהירה</h2>
+        <ol>
+          <li>בלשונית <b>סיכום מסמך</b> לוחצים על <b>הכן הכול אוטומטית</b>. התוכנה מורידה מנוע ומודל וטוענת אותם.</li>
+          <li>גוררים קובץ Word לחלון (או לוחצים על אזור הקובץ ובוחרים אותו).</li>
+          <li>בוחרים אורך וצורת סיכום, ולוחצים <b>סכם את המסמך</b>.</li>
+          <li>מעתיקים את הסיכום, או שומרים אותו כקובץ Word או טקסט.</li>
+        </ol>
+        <h2>איזה מודל לבחור?</h2>
+        <ul>
+          <li><b>DictaLM 3.0 12B</b>: איכות גבוהה. מתאים למחשב עם 16GB זיכרון ומעלה.</li>
+          <li><b>DictaLM 2.0 7B</b>: קל ומהיר יותר. מתאים גם למחשב עם 8GB זיכרון.</li>
+        </ul>
+        <h2>טיפים</h2>
+        <ul>
+          <li>סיכום של מסמך ארוך מתבצע בכמה שלבים, וייתכן שיארך כמה דקות.</li>
+          <li>בלי כרטיס מסך הסיכום איטי יותר. אפשר לבחור "מעבד בלבד" בלשונית המודלים.</li>
+          <li>כדאי לקרוא את הסיכום לפני שמסתמכים עליו. מודלים עלולים לטעות, בעיקר במספרים ובשמות.</li>
+          <li>המסמכים לא נשלחים לשום מקום. הכול מתבצע על המחשב שלך.</li>
+        </ul>
+        <h2>פתרון תקלות</h2>
+        <ul>
+          <li><b>"המנוע נסגר" בזמן הטעינה:</b> אין מספיק זיכרון. בחר מודל קטן יותר, או הקטן את גודל ההקשר, או עבור ל"מעבד בלבד".</li>
+          <li><b>הורדה נתקעה:</b> לחץ "בטל" והורד שוב. ההורדה תמשיך מהמקום שבו נעצרה.</li>
+          <li><b>קובץ doc ישן לא נפתח:</b> פתח אותו ב-Word ושמור כ-docx.</li>
+          <li><b>Windows מציג אזהרת SmartScreen:</b> התוכנה אינה חתומה דיגיטלית. לחץ "מידע נוסף" ואז "הפעל בכל זאת".</li>
+          <li>קובץ הדיווח <code>server.log</code> נמצא בתיקיית הנתונים שמוצגת בלשונית המודלים.</li>
+        </ul>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+<script src="app.js"></script>
 </body>
 </html>
