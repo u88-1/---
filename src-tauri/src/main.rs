@@ -1,0 +1,584 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use futures_util::StreamExt;
+use serde::Serialize;
+use serde_json::Value;
+use std::{
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
+    time::Duration,
+};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+const PORT: u16 = 8765;
+
+#[derive(Default)]
+struct AppState {
+    server: Mutex<Option<Child>>,
+    loaded: Mutex<String>,
+    cancel: AtomicBool,
+}
+
+#[derive(Serialize, Clone)]
+struct Progress {
+    id: String,
+    downloaded: u64,
+    total: u64,
+    phase: String,
+}
+
+#[derive(Serialize)]
+struct ModelInfo {
+    name: String,
+    size: u64,
+}
+
+#[derive(Serialize)]
+struct Status {
+    engine_installed: bool,
+    server_running: bool,
+    loaded_model: String,
+    models: Vec<ModelInfo>,
+    data_dir: String,
+}
+
+#[derive(Serialize)]
+struct RepoFile {
+    name: String,
+    size: u64,
+}
+
+// ---------- עזרים ----------
+
+fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let d = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+    Ok(d)
+}
+
+fn sub_dir(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
+    let d = data_dir(app)?.join(name);
+    fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+    Ok(d)
+}
+
+fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
+    for entry in fs::read_dir(dir).ok()? {
+        let p = entry.ok()?.path();
+        if p.is_dir() {
+            if let Some(f) = find_file(&p, name) {
+                return Some(f);
+            }
+        } else if p
+            .file_name()
+            .map(|n| n.to_string_lossy().eq_ignore_ascii_case(name))
+            .unwrap_or(false)
+        {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .user_agent("dicta-summarizer/0.1")
+        .build()
+        .expect("http client")
+}
+
+fn emit(app: &AppHandle, id: &str, downloaded: u64, total: u64, phase: &str) {
+    let _ = app.emit(
+        "progress",
+        Progress {
+            id: id.to_string(),
+            downloaded,
+            total,
+            phase: phase.to_string(),
+        },
+    );
+}
+
+fn kill_server(state: &AppState) {
+    if let Some(mut c) = state.server.lock().unwrap().take() {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    state.loaded.lock().unwrap().clear();
+}
+
+fn server_alive(state: &AppState) -> bool {
+    let mut g = state.server.lock().unwrap();
+    match g.as_mut() {
+        Some(c) => matches!(c.try_wait(), Ok(None)),
+        None => false,
+    }
+}
+
+/// הורדה עם התקדמות, ועם המשך מהנקודה שבה נקטעה (קובץ .part)
+async fn download(
+    app: &AppHandle,
+    state: &AppState,
+    id: &str,
+    phase: &str,
+    url: &str,
+    dest: &Path,
+) -> Result<(), String> {
+    state.cancel.store(false, Ordering::SeqCst);
+    let part = PathBuf::from(format!("{}.part", dest.display()));
+    let existing = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+
+    let mut req = client().get(url);
+    if existing > 0 {
+        req = req.header("Range", format!("bytes={}-", existing));
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("שגיאת רשת: {e}"))?;
+    let code = resp.status().as_u16();
+
+    if code == 416 {
+        // הקובץ כבר הורד במלואו
+        fs::rename(&part, dest).map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    let (mut downloaded, append) = match code {
+        206 => (existing, true),
+        c if (200..300).contains(&c) => (0u64, false),
+        c => return Err(format!("השרת החזיר שגיאה {c}")),
+    };
+    let total = resp.content_length().map(|l| l + downloaded).unwrap_or(0);
+
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(append)
+        .truncate(!append)
+        .open(&part)
+        .map_err(|e| format!("לא ניתן לכתוב לדיסק: {e}"))?;
+
+    let mut stream = resp.bytes_stream();
+    let mut last_emit = 0u64;
+    while let Some(chunk) = stream.next().await {
+        if state.cancel.load(Ordering::SeqCst) {
+            return Err("ההורדה הופסקה. אפשר להמשיך אותה מאוחר יותר".into());
+        }
+        let c = chunk.map_err(|e| format!("ההורדה נקטעה: {e}"))?;
+        file.write_all(&c).map_err(|e| e.to_string())?;
+        downloaded += c.len() as u64;
+        if downloaded - last_emit > 512 * 1024 {
+            last_emit = downloaded;
+            emit(app, id, downloaded, total, phase);
+        }
+    }
+    drop(file);
+    emit(app, id, downloaded, total.max(downloaded), phase);
+    fs::rename(&part, dest).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn extract_zip(zip_path: &Path, out: &Path) -> Result<(), String> {
+    let f = fs::File::open(zip_path).map_err(|e| e.to_string())?;
+    let mut za = zip::ZipArchive::new(f).map_err(|e| e.to_string())?;
+    for i in 0..za.len() {
+        let mut e = za.by_index(i).map_err(|e| e.to_string())?;
+        let Some(rel) = e.enclosed_name() else {
+            continue;
+        };
+        let target = out.join(rel);
+        if e.is_dir() {
+            fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+        } else {
+            if let Some(p) = target.parent() {
+                fs::create_dir_all(p).map_err(|e| e.to_string())?;
+            }
+            let mut o = fs::File::create(&target).map_err(|e| e.to_string())?;
+            std::io::copy(&mut e, &mut o).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+fn docx_text(p: &Path) -> Result<String, String> {
+    use quick_xml::{events::Event, Reader};
+
+    let f = fs::File::open(p).map_err(|e| format!("לא ניתן לפתוח את הקובץ: {e}"))?;
+    let mut za = zip::ZipArchive::new(f).map_err(|_| "הקובץ אינו מסמך Word תקין".to_string())?;
+    let mut xml = String::new();
+    za.by_name("word/document.xml")
+        .map_err(|_| "הקובץ אינו מסמך Word תקין".to_string())?
+        .read_to_string(&mut xml)
+        .map_err(|e| e.to_string())?;
+
+    let mut r = Reader::from_str(&xml);
+    let mut out = String::new();
+    let mut in_t = false;
+    loop {
+        match r.read_event() {
+            Ok(Event::Start(e)) => {
+                if e.name().as_ref() == b"w:t" {
+                    in_t = true;
+                }
+            }
+            Ok(Event::End(e)) => match e.name().as_ref() {
+                b"w:t" => in_t = false,
+                b"w:p" => out.push('\n'),
+                _ => {}
+            },
+            Ok(Event::Empty(e)) => match e.name().as_ref() {
+                b"w:tab" => out.push('\t'),
+                b"w:br" => out.push('\n'),
+                _ => {}
+            },
+            Ok(Event::Text(t)) => {
+                if in_t {
+                    if let Ok(s) = t.unescape() {
+                        out.push_str(&s);
+                    }
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(e) => return Err(format!("שגיאה בקריאת המסמך: {e}")),
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+// ---------- פקודות ----------
+
+#[tauri::command]
+fn get_status(app: AppHandle, state: State<'_, AppState>) -> Result<Status, String> {
+    let engine = find_file(&sub_dir(&app, "engine")?, "llama-server.exe").is_some();
+    let mut models = vec![];
+    if let Ok(rd) = fs::read_dir(sub_dir(&app, "models")?) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.to_lowercase().ends_with(".gguf") {
+                models.push(ModelInfo {
+                    name,
+                    size: e.metadata().map(|m| m.len()).unwrap_or(0),
+                });
+            }
+        }
+    }
+    let running = server_alive(&state);
+    let loaded = if running {
+        state.loaded.lock().unwrap().clone()
+    } else {
+        String::new()
+    };
+    Ok(Status {
+        engine_installed: engine,
+        server_running: running,
+        loaded_model: loaded,
+        models,
+        data_dir: data_dir(&app)?.display().to_string(),
+    })
+}
+
+#[tauri::command]
+async fn search_models(query: String) -> Result<Value, String> {
+    let r = client()
+        .get("https://huggingface.co/api/models")
+        .query(&[
+            ("search", query.as_str()),
+            ("filter", "gguf"),
+            ("limit", "30"),
+            ("sort", "downloads"),
+            ("direction", "-1"),
+        ])
+        .send()
+        .await
+        .map_err(|e| format!("שגיאת רשת: {e}"))?
+        .error_for_status()
+        .map_err(|e| e.to_string())?;
+    r.json::<Value>().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn list_repo_files(repo: String) -> Result<Vec<RepoFile>, String> {
+    let url = format!("https://huggingface.co/api/models/{repo}/tree/main");
+    let v: Value = client()
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("שגיאת רשת: {e}"))?
+        .error_for_status()
+        .map_err(|e| e.to_string())?
+        .json()
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut out = vec![];
+    for it in v.as_array().cloned().unwrap_or_default() {
+        let path = it["path"].as_str().unwrap_or("");
+        if path.to_lowercase().ends_with(".gguf") {
+            let size = it["lfs"]["size"]
+                .as_u64()
+                .or(it["size"].as_u64())
+                .unwrap_or(0);
+            out.push(RepoFile {
+                name: path.to_string(),
+                size,
+            });
+        }
+    }
+    out.sort_by_key(|f| f.size);
+    Ok(out)
+}
+
+#[tauri::command]
+async fn download_model(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    repo: String,
+    file: String,
+) -> Result<String, String> {
+    let name = file.replace('/', "__");
+    let dest = sub_dir(&app, "models")?.join(&name);
+    if dest.exists() {
+        return Ok(name);
+    }
+    let url = format!("https://huggingface.co/{repo}/resolve/main/{file}");
+    download(&app, state.inner(), "model", "מוריד מודל", &url, &dest).await?;
+    Ok(name)
+}
+
+#[tauri::command]
+fn cancel_download(state: State<'_, AppState>) {
+    state.cancel.store(true, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn delete_model(app: AppHandle, state: State<'_, AppState>, name: String) -> Result<(), String> {
+    if *state.loaded.lock().unwrap() == name {
+        kill_server(&state);
+    }
+    let p = sub_dir(&app, "models")?.join(&name);
+    fs::remove_file(p).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn install_engine(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    variant: String,
+) -> Result<String, String> {
+    kill_server(&state);
+
+    let rel: Value = client()
+        .get("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest")
+        .send()
+        .await
+        .map_err(|e| format!("שגיאת רשת: {e}"))?
+        .json()
+        .await
+        .map_err(|e| e.to_string())?;
+    let tag = rel["tag_name"].as_str().unwrap_or("").to_string();
+    let assets = rel["assets"].as_array().ok_or("לא נמצאו קבצים בגרסה האחרונה")?;
+
+    let pick = assets.iter().find(|a| {
+        let n = a["name"].as_str().unwrap_or("").to_lowercase();
+        let flavor = if variant == "vulkan" {
+            n.contains("vulkan")
+        } else {
+            n.contains("cpu") || n.contains("avx2")
+        };
+        n.ends_with(".zip") && n.contains("win") && n.contains("x64") && !n.contains("cudart") && flavor
+    });
+    let url = pick
+        .and_then(|a| a["browser_download_url"].as_str())
+        .ok_or("לא נמצאה חבילת Windows מתאימה בגרסה האחרונה של llama.cpp")?
+        .to_string();
+
+    let zip_path = data_dir(&app)?.join("engine.zip");
+    let _ = fs::remove_file(&zip_path);
+    download(&app, state.inner(), "engine", "מוריד מנוע", &url, &zip_path).await?;
+
+    emit(&app, "engine", 0, 0, "מחלץ קבצים");
+    let out = data_dir(&app)?.join("engine");
+    let _ = fs::remove_dir_all(&out);
+    fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    let (z, o) = (zip_path.clone(), out.clone());
+    tokio::task::spawn_blocking(move || extract_zip(&z, &o))
+        .await
+        .map_err(|e| e.to_string())??;
+    let _ = fs::remove_file(&zip_path);
+
+    if find_file(&out, "llama-server.exe").is_none() {
+        return Err("llama-server.exe לא נמצא בחבילה שהורדה".into());
+    }
+    Ok(tag)
+}
+
+#[tauri::command]
+async fn start_server(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    model: String,
+    ctx: u32,
+    gpu_layers: i32,
+) -> Result<(), String> {
+    kill_server(&state);
+    let exe = find_file(&sub_dir(&app, "engine")?, "llama-server.exe")
+        .ok_or("המנוע עדיין לא הותקן")?;
+    let model_path = sub_dir(&app, "models")?.join(&model);
+    if !model_path.exists() {
+        return Err("קובץ המודל לא נמצא".into());
+    }
+
+    let log = fs::File::create(data_dir(&app)?.join("server.log")).map_err(|e| e.to_string())?;
+    let log2 = log.try_clone().map_err(|e| e.to_string())?;
+    let (port, ctx_s, ngl) = (PORT.to_string(), ctx.to_string(), gpu_layers.to_string());
+
+    let mut cmd = Command::new(&exe);
+    cmd.current_dir(exe.parent().unwrap_or(Path::new(".")))
+        .arg("-m")
+        .arg(&model_path)
+        .args([
+            "--host",
+            "127.0.0.1",
+            "--port",
+            port.as_str(),
+            "-c",
+            ctx_s.as_str(),
+            "-ngl",
+            ngl.as_str(),
+            "--jinja",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(log2));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let child = cmd.spawn().map_err(|e| format!("הפעלת המנוע נכשלה: {e}"))?;
+    *state.server.lock().unwrap() = Some(child);
+
+    for _ in 0..1200 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let exited = {
+            let mut g = state.server.lock().unwrap();
+            match g.as_mut() {
+                Some(c) => c.try_wait().ok().flatten(),
+                None => return Err("הטעינה בוטלה".into()),
+            }
+        };
+        if let Some(st) = exited {
+            state.server.lock().unwrap().take();
+            return Err(format!(
+                "המנוע נסגר ({st}). ייתכן שחסר זיכרון, או שיש להקטין את גודל ההקשר / שכבות GPU. פרטים בקובץ server.log"
+            ));
+        }
+        let health = client()
+            .get(format!("http://127.0.0.1:{PORT}/health"))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await;
+        if let Ok(r) = health {
+            if r.status().is_success() {
+                *state.loaded.lock().unwrap() = model;
+                return Ok(());
+            }
+        }
+    }
+    kill_server(&state);
+    Err("טעינת המודל ארכה יותר מדי".into())
+}
+
+#[tauri::command]
+fn stop_server(state: State<'_, AppState>) {
+    kill_server(&state);
+}
+
+#[tauri::command]
+async fn chat(system: String, user: String, max_tokens: u32) -> Result<String, String> {
+    let c = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3600))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let body = serde_json::json!({
+        "messages": [
+            { "role": "system", "content": system },
+            { "role": "user", "content": user }
+        ],
+        "temperature": 0.3,
+        "max_tokens": max_tokens,
+        "stream": false
+    });
+    let r = c
+        .post(format!("http://127.0.0.1:{PORT}/v1/chat/completions"))
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("אין תקשורת עם המודל. האם הוא טעון? ({e})"))?;
+    if !r.status().is_success() {
+        let t = r.text().await.unwrap_or_default();
+        return Err(format!("שגיאת מודל: {t}"));
+    }
+    let v: Value = r.json().await.map_err(|e| e.to_string())?;
+    let mut t = v["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    if let Some(i) = t.find("</think>") {
+        t = t[i + 8..].to_string();
+    }
+    Ok(t.trim().to_string())
+}
+
+#[tauri::command]
+fn read_document(path: String) -> Result<String, String> {
+    let p = Path::new(&path);
+    let ext = p
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "docx" => docx_text(p),
+        "txt" | "md" => fs::read_to_string(p).map_err(|e| e.to_string()),
+        _ => Err("סוג קובץ לא נתמך. יש להשתמש ב-docx או txt (קובץ doc ישן יש לשמור קודם כ-docx)".into()),
+    }
+}
+
+#[tauri::command]
+fn save_text(path: String, content: String) -> Result<(), String> {
+    fs::write(path, content).map_err(|e| e.to_string())
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(AppState::default())
+        .invoke_handler(tauri::generate_handler![
+            get_status,
+            search_models,
+            list_repo_files,
+            download_model,
+            cancel_download,
+            delete_model,
+            install_engine,
+            start_server,
+            stop_server,
+            chat,
+            read_document,
+            save_text
+        ])
+        .build(tauri::generate_context!())
+        .expect("שגיאה בבניית היישום")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                let st = app.state::<AppState>();
+                kill_server(&st);
+            }
+        });
+}

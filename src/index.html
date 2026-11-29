@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>מסכם מסמכים</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <div class="brand">מסכם מסמכים</div>
+    <nav>
+      <button class="tab active" data-tab="summary">סיכום</button>
+      <button class="tab" data-tab="models">מודלים ומנוע</button>
+    </nav>
+    <div id="pill" class="pill off">אין מודל טעון</div>
+  </header>
+
+  <main>
+    <!-- ========== סיכום ========== -->
+    <section id="tab-summary" class="view active">
+      <div id="banner" class="banner hidden">
+        לא נטען מודל. <button class="link" id="goModels">עבור למודלים ומנוע</button>
+      </div>
+
+      <div class="grid">
+        <div class="col">
+          <div class="card">
+            <h2>המסמך</h2>
+            <div class="row">
+              <button class="primary" id="pickFile">בחר קובץ Word</button>
+              <span id="fileInfo" class="muted">docx או txt</span>
+            </div>
+            <textarea id="docText" placeholder="אפשר גם להדביק כאן טקסט ישירות"></textarea>
+            <div class="muted small" id="docCount">0 תווים</div>
+          </div>
+
+          <div class="card">
+            <h2>אפשרויות סיכום</h2>
+            <div class="fields">
+              <label>אורך
+                <select id="optLen">
+                  <option value="short">קצר</option>
+                  <option value="medium" selected>בינוני</option>
+                  <option value="long">מפורט</option>
+                </select>
+              </label>
+              <label>סגנון
+                <select id="optStyle">
+                  <option value="paragraph">פסקאות</option>
+                  <option value="bullets" selected>נקודות</option>
+                  <option value="key">נקודות מפתח עם כותרות</option>
+                  <option value="actions">משימות והחלטות</option>
+                </select>
+              </label>
+            </div>
+            <label class="block">התמקדות (לא חובה)
+              <input id="optFocus" type="text" placeholder="למשל: היבטים כספיים, לוחות זמנים">
+            </label>
+            <div class="row">
+              <button class="primary" id="runBtn">סכם</button>
+              <button id="stopBtn" class="hidden">עצור</button>
+            </div>
+            <div id="sumProg" class="prog hidden"><div class="bar"><i></i></div><span></span></div>
+          </div>
+        </div>
+
+        <div class="col">
+          <div class="card tall">
+            <div class="row between">
+              <h2>הסיכום</h2>
+              <div class="row">
+                <button id="copyBtn" disabled>העתק</button>
+                <button id="saveBtn" disabled>שמור כקובץ</button>
+              </div>
+            </div>
+            <div id="out" class="out" dir="auto">הסיכום יופיע כאן.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========== מודלים ========== -->
+    <section id="tab-models" class="view">
+      <div class="card">
+        <h2>1. מנוע ההרצה (llama.cpp)</h2>
+        <p class="muted">המנוע מריץ את המודל על המחשב שלך. מורידים אותו פעם אחת.</p>
+        <div class="row">
+          <select id="variant">
+            <option value="vulkan">Vulkan (כרטיס מסך)</option>
+            <option value="cpu">מעבד בלבד (CPU)</option>
+          </select>
+          <button class="primary" id="engBtn">הורד והתקן מנוע</button>
+          <span id="engState" class="muted"></span>
+        </div>
+        <div id="engProg" class="prog hidden"><div class="bar"><i></i></div><span></span></div>
+      </div>
+
+      <div class="card">
+        <h2>2. הורדת מודל</h2>
+        <div class="row">
+          <input id="q" type="text" value="DictaLM" placeholder="חיפוש ב-Hugging Face">
+          <button class="primary" id="searchBtn">חפש</button>
+          <button id="presetBtn">DictaLM 3.0 12B Instruct</button>
+        </div>
+        <div class="split">
+          <ul id="results" class="list"></ul>
+          <div>
+            <div id="repoTitle" class="muted">בחר מודל מהרשימה כדי לראות את הגרסאות הזמינות.</div>
+            <ul id="files" class="list"></ul>
+          </div>
+        </div>
+        <div id="modProg" class="prog hidden"><div class="bar"><i></i></div><span></span><button id="cancelDl">בטל</button></div>
+      </div>
+
+      <div class="card">
+        <h2>3. מודלים שהורדו וטעינה</h2>
+        <div class="fields">
+          <label>גודל הקשר
+            <select id="ctx">
+              <option value="4096">4096</option>
+              <option value="8192" selected>8192</option>
+              <option value="16384">16384</option>
+              <option value="32768">32768</option>
+            </select>
+          </label>
+          <label>שכבות ב-GPU
+            <select id="ngl">
+              <option value="99" selected>הכול (מהיר)</option>
+              <option value="20">חלקי (20)</option>
+              <option value="0">ללא (CPU)</option>
+            </select>
+          </label>
+        </div>
+        <ul id="local" class="list"></ul>
+        <div class="row"><button id="unloadBtn" class="hidden">פרוק מודל מהזיכרון</button></div>
+        <div class="muted small" id="dataDir"></div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="app.js"></script>
+</body>
+</html>
