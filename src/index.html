@@ -31,6 +31,7 @@
     <section id="tab-summary" class="view active">
       <div id="update" class="banner hidden"><span id="updateMsg"></span> <button id="updateBtn" class="primary">להורדה</button></div>
       <h1>סיכום מסמך</h1>
+      <div id="modelWarn" class="banner hidden"><span id="modelWarnMsg"></span> <button id="warnBtn">למודלים</button></div>
 
       <div id="setup" class="card setup hidden">
         <h2>לפני הסיכום הראשון: הכנה חד-פעמית</h2>
@@ -61,6 +62,7 @@
               <textarea id="docText" placeholder="הטקסט של המסמך יופיע כאן, וגם אפשר לערוך אותו"></textarea>
             </label>
             <div class="muted small" id="docCount">0 תווים</div>
+            <div class="note" id="docWarn"></div>
           </div>
 
           <div class="card">

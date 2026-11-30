@@ -87,9 +87,14 @@ async function refresh() {
   $("#dataDir").textContent = "תיקיית נתונים: " + st.data_dir;
   $("#unloadBtn").classList.toggle("hidden", !st.server_running);
 
+  const foreign = st.server_running && st.loaded_model && !/dicta/i.test(st.loaded_model);
+  $("#modelWarn").classList.toggle("hidden", !foreign);
+  if (foreign) $("#modelWarnMsg").textContent = "המודל הטעון אינו DictaLM. מודלים כלליים וקטנים כותבים עברית חלשה, עם חזרות ותווים בשפות אחרות. לתוצאה טובה כדאי להוריד DictaLM.";
+
   renderSetup();
   renderLocal();
 }
+$("#warnBtn").addEventListener("click", () => showTab("models"));
 
 // ---------- הכנה ראשונית ----------
 function renderPresets() {
@@ -320,6 +325,9 @@ $("#unloadBtn").addEventListener("click", async () => { await invoke("stop_serve
 function updateCount() {
   const n = $("#docText").value.length;
   $("#docCount").textContent = n.toLocaleString() + " תווים";
+  $("#docWarn").textContent = n > 60000
+    ? `המסמך ארוך מאוד (כ-${Math.round(n / 5000)} עמודים). הסיכום ייקח זמן, ומודל קטן עלול להתבלבל. כדאי לסכם פרקים בנפרד.`
+    : "";
 }
 $("#docText").addEventListener("input", updateCount);
 
@@ -368,7 +376,7 @@ const STYLE = {
   actions: "הצג רק משימות לביצוע, החלטות שהתקבלו ונושאים פתוחים, ברשימה.",
 };
 const SYSTEM =
-  "אתה עוזר מקצועי המסכם מסמכים בעברית. היצמד לתוכן המסמך בלבד, אל תמציא עובדות, ושמור על שמות, מספרים ותאריכים בדיוק כפי שהם.";
+  "אתה עוזר מקצועי המסכם מסמכים בעברית. כתוב בעברית בלבד, בלי מילים או תווים בשפות אחרות. היצמד לתוכן המסמך בלבד, אל תמציא עובדות, ושמור על שמות, מספרים ותאריכים בדיוק כפי שהם. אל תחזור על אותו משפט או רעיון פעמיים. אם המסמך הוא תמלול של שיחה, סכם את הנושאים שנדונו, העמדות השונות והמסקנות.";
 
 function splitChunks(text, max) {
   const paras = text.split(/\n+/).filter((p) => p.trim());
@@ -437,7 +445,7 @@ async function summarize() {
     }
     check();
     setProg("#sumProg", "מנסח את הסיכום הסופי…", 0, 0);
-    S.live = "";
+    S.live = ""; S.looped = false;
     $("#out").classList.remove("empty");
     $("#out").classList.add("live");
     const final = await invoke("chat", {
@@ -451,7 +459,9 @@ async function summarize() {
     $("#out").classList.remove("live");
     setOut(final, !final);
     const secs = Math.round((Date.now() - t0) / 1000);
-    $("#outMeta").textContent = S.cancel
+    $("#outMeta").textContent = S.looped
+      ? "המודל התחיל לחזור על עצמו, ולכן הסיכום נעצר. מודל DictaLM גדול יותר נותן תוצאה טובה יותר."
+      : S.cancel
       ? "הסיכום הופסק באמצע, והטקסט שנוצר עד כה נשמר."
       : `הסיכום הושלם תוך ${secs} שניות. כדאי לבדוק מספרים ושמות מול המקור.`;
     if (final) addHistory(final);
@@ -467,6 +477,8 @@ async function summarize() {
 }
 $("#runBtn").addEventListener("click", summarize);
 $("#stopBtn").addEventListener("click", () => { S.cancel = true; invoke("cancel_chat"); toast("עוצר…"); });
+
+listen("loop", () => { S.looped = true; });
 
 // הצגה חיה של הטקסט בזמן יצירה
 function cleanThink(t) {

@@ -2,3 +2,5 @@
 /src-tauri/gen/
 /src-tauri/icons/
 node_modules/
+/src-tauri/engine-bundle/vulkan/
+/src-tauri/engine-bundle/cpu/

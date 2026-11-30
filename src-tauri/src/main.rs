@@ -120,6 +120,18 @@ fn emit(app: &AppHandle, id: &str, downloaded: u64, total: u64, phase: &str) {
     );
 }
 
+/// אם הסוף של הטקסט חוזר על קטע שכבר הופיע, חותכים אחרי ההופעה הראשונה
+fn cut_loop(t: &str) -> Option<String> {
+    let chars: Vec<char> = t.chars().collect();
+    let n = chars.len();
+    if n < 500 {
+        return None;
+    }
+    let tail: String = chars[n - 120..].iter().collect();
+    let head: String = chars[..n - 120].iter().collect();
+    head.find(&tail).map(|i| head[..i + tail.len()].to_string())
+}
+
 fn kill_server(state: &AppState) {
     if let Some(mut c) = state.server.lock().unwrap().take() {
         let _ = c.kill();
@@ -384,58 +396,72 @@ fn delete_model(app: AppHandle, state: State<'_, AppState>, name: String) -> Res
     fs::remove_file(p).map_err(|e| e.to_string())
 }
 
+fn find_bundled(app: &AppHandle, variant: &str) -> Option<PathBuf> {
+    fn walk(dir: &Path, variant: &str) -> Option<PathBuf> {
+        for e in fs::read_dir(dir).ok()?.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if p.file_name().map(|n| n == variant).unwrap_or(false)
+                    && p.join("llama-server.exe").exists()
+                {
+                    return Some(p);
+                }
+                if let Some(f) = walk(&p, variant) {
+                    return Some(f);
+                }
+            }
+        }
+        None
+    }
+    walk(&app.path().resource_dir().ok()?, variant)
+}
+
+fn copy_dir(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|e| e.to_string())?;
+    for e in fs::read_dir(src).map_err(|e| e.to_string())?.flatten() {
+        let (from, to) = (e.path(), dst.join(e.file_name()));
+        if from.is_dir() {
+            copy_dir(&from, &to)?;
+        } else {
+            fs::copy(&from, &to).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// מחזיר (גרסה, כתובת הורדה). קודם החבילה שבמאגר הזה, ואז llama.cpp עצמו
 async fn resolve_engine(variant: &str) -> Result<(String, String), String> {
-    // דרך 1: ה-API של GitHub
-    if let Ok(resp) = client()
-        .get("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest")
+    // דרך 1: החבילה שמצורפת לריליס של התוכנה (כתובת קבועה, בלי ניחושים)
+    let own = format!(
+        "https://github.com/u88-1/---/releases/latest/download/llama-engine-{variant}-x64.zip"
+    );
+    if let Ok(h) = client().get(&own).header("Range", "bytes=0-0").send().await {
+        if h.status().is_success() {
+            return Ok(("מאגר התוכנה".to_string(), own));
+        }
+    }
+    // דרך 2: רשימת הגרסאות של llama.cpp. "latest" שם כבר לא מצביע על בנייה עם קבצים,
+    // ולכן עוברים על כמה גרסאות אחרונות ובוחרים את הראשונה שיש בה חבילת Windows
+    let rels: Value = client()
+        .get("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15")
         .send()
         .await
-    {
-        if let Ok(rel) = resp.json::<Value>().await {
-            let tag = rel["tag_name"].as_str().unwrap_or("").to_string();
-            if let Some(assets) = rel["assets"].as_array() {
-                let pick = assets.iter().find(|a| {
-                    let n = a["name"].as_str().unwrap_or("").to_lowercase();
-                    let flavor = if variant == "vulkan" {
-                        n.contains("vulkan")
-                    } else {
-                        n.contains("cpu") || n.contains("avx2")
-                    };
-                    n.ends_with(".zip") && n.contains("win") && n.contains("x64") && !n.contains("cudart") && flavor
-                });
-                if let Some(u) = pick.and_then(|a| a["browser_download_url"].as_str()) {
-                    return Ok((tag, u.to_string()));
+        .map_err(|e| format!("שגיאת רשת: {}", net_err(&e)))?
+        .json()
+        .await
+        .map_err(|e| e.to_string())?;
+    let suffix = format!("-bin-win-{variant}-x64.zip");
+    for r in rels.as_array().cloned().unwrap_or_default() {
+        for a in r["assets"].as_array().cloned().unwrap_or_default() {
+            let n = a["name"].as_str().unwrap_or("");
+            if n.starts_with("llama-") && n.ends_with(&suffix) {
+                if let Some(u) = a["browser_download_url"].as_str() {
+                    return Ok((r["tag_name"].as_str().unwrap_or("").to_string(), u.to_string()));
                 }
             }
         }
     }
-    // דרך 2: ללא ה-API. מזהים את הגרסה לפי ההפניה של github.com
-    let r = client()
-        .get("https://github.com/ggml-org/llama.cpp/releases/latest")
-        .send()
-        .await
-        .map_err(|e| format!("שגיאת רשת: {}", net_err(&e)))?;
-    let tag = r.url().path().rsplit('/').next().unwrap_or("").to_string();
-    if tag.is_empty() {
-        return Err("לא ניתן לזהות את הגרסה האחרונה של המנוע".into());
-    }
-    let names: Vec<String> = if variant == "vulkan" {
-        vec![format!("llama-{tag}-bin-win-vulkan-x64.zip")]
-    } else {
-        vec![
-            format!("llama-{tag}-bin-win-cpu-x64.zip"),
-            format!("llama-{tag}-bin-win-avx2-x64.zip"),
-        ]
-    };
-    for n in names {
-        let u = format!("https://github.com/ggml-org/llama.cpp/releases/download/{tag}/{n}");
-        if let Ok(h) = client().head(&u).send().await {
-            if h.status().is_success() {
-                return Ok((tag, u));
-            }
-        }
-    }
-    Err("לא נמצאה חבילת Windows מתאימה למנוע".into())
+    Err("לא נמצאה חבילת Windows למנוע. אפשר להוריד אותה ידנית מדף llama.cpp ולהשתמש ב\"יש לי כבר קובץ מנוע\"".into())
 }
 
 #[tauri::command]
@@ -445,6 +471,20 @@ async fn install_engine(
     variant: String,
 ) -> Result<String, String> {
     kill_server(&state);
+
+    // מנוע שמצורף להתקנה: ללא הורדה
+    if let Some(src) = find_bundled(&app, &variant) {
+        emit(&app, "engine", 0, 0, "מתקין את המנוע שמצורף לתוכנה");
+        let out = data_dir(&app)?.join("engine");
+        let _ = fs::remove_dir_all(&out);
+        let o = out.clone();
+        tokio::task::spawn_blocking(move || copy_dir(&src, &o))
+            .await
+            .map_err(|e| e.to_string())??;
+        if find_file(&out, "llama-server.exe").is_some() {
+            return Ok("מצורף לתוכנה".to_string());
+        }
+    }
 
     let (tag, url) = resolve_engine(&variant).await?;
 
@@ -615,6 +655,8 @@ async fn chat(
             { "role": "user", "content": user }
         ],
         "temperature": 0.3,
+        "top_p": 0.9,
+        "repeat_penalty": 1.12,
         "max_tokens": max_tokens,
         "stream": stream
     });
@@ -633,16 +675,24 @@ async fn chat(
     if !stream {
         let v: Value = r.json().await.map_err(|e| e.to_string())?;
         text = v["choices"][0]["message"]["content"].as_str().unwrap_or("").to_string();
+        if let Some(c) = cut_loop(&text) {
+            text = c;
+        }
     } else {
+        let mut n_tok = 0u32;
+        let mut looped = false;
         let mut s = r.bytes_stream();
         let mut buf: Vec<u8> = vec![];
         while let Some(chunk) = s.next().await {
-            if state.stop.load(Ordering::SeqCst) {
+            if state.stop.load(Ordering::SeqCst) || looped {
                 break; // סגירת החיבור עוצרת את היצירה במנוע
             }
             let chunk = chunk.map_err(|e| format!("החיבור למודל נקטע: {e}"))?;
             buf.extend_from_slice(&chunk);
             while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+                if looped {
+                    break;
+                }
                 let line: Vec<u8> = buf.drain(..=pos).collect();
                 let line = String::from_utf8_lossy(&line).trim().to_string();
                 if let Some(data) = line.strip_prefix("data:") {
@@ -654,10 +704,20 @@ async fn chat(
                         if let Some(t) = v["choices"][0]["delta"]["content"].as_str() {
                             text.push_str(t);
                             let _ = app.emit("token", t.to_string());
+                            n_tok += 1;
+                            if n_tok % 16 == 0 {
+                                if let Some(c) = cut_loop(&text) {
+                                    text = c;
+                                    looped = true;
+                                }
+                            }
                         }
                     }
                 }
             }
+        }
+        if looped {
+            let _ = app.emit("loop", true);
         }
     }
     if let Some(i) = text.find("</think>") {
