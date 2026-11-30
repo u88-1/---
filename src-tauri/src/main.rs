@@ -89,9 +89,21 @@ fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
+fn net_err(e: &reqwest::Error) -> String {
+    use std::error::Error;
+    let mut m = e.to_string();
+    let mut src = e.source();
+    while let Some(x) = src {
+        m.push_str(&format!(" ← {x}"));
+        src = x.source();
+    }
+    m
+}
+
 fn client() -> reqwest::Client {
     reqwest::Client::builder()
-        .user_agent("dicta-summarizer/0.1")
+        .user_agent("dicta-summarizer/0.3")
+        .connect_timeout(Duration::from_secs(20))
         .build()
         .expect("http client")
 }
@@ -144,7 +156,7 @@ async fn download(
     let resp = req
         .send()
         .await
-        .map_err(|e| format!("שגיאת רשת: {e}"))?;
+        .map_err(|e| format!("שגיאת רשת: {}", net_err(&e)))?;
     let code = resp.status().as_u16();
 
     if code == 416 {
@@ -173,7 +185,7 @@ async fn download(
         if state.cancel.load(Ordering::SeqCst) {
             return Err("ההורדה הופסקה. אפשר להמשיך אותה מאוחר יותר".into());
         }
-        let c = chunk.map_err(|e| format!("ההורדה נקטעה: {e}"))?;
+        let c = chunk.map_err(|e| format!("ההורדה נקטעה: {}", net_err(&e)))?;
         file.write_all(&c).map_err(|e| e.to_string())?;
         downloaded += c.len() as u64;
         if downloaded - last_emit > 512 * 1024 {
@@ -304,7 +316,7 @@ async fn search_models(query: String) -> Result<Value, String> {
         ])
         .send()
         .await
-        .map_err(|e| format!("שגיאת רשת: {e}"))?
+        .map_err(|e| format!("שגיאת רשת: {}", net_err(&e)))?
         .error_for_status()
         .map_err(|e| e.to_string())?;
     r.json::<Value>().await.map_err(|e| e.to_string())
@@ -317,7 +329,7 @@ async fn list_repo_files(repo: String) -> Result<Vec<RepoFile>, String> {
         .get(url)
         .send()
         .await
-        .map_err(|e| format!("שגיאת רשת: {e}"))?
+        .map_err(|e| format!("שגיאת רשת: {}", net_err(&e)))?
         .error_for_status()
         .map_err(|e| e.to_string())?
         .json()
@@ -372,6 +384,60 @@ fn delete_model(app: AppHandle, state: State<'_, AppState>, name: String) -> Res
     fs::remove_file(p).map_err(|e| e.to_string())
 }
 
+async fn resolve_engine(variant: &str) -> Result<(String, String), String> {
+    // דרך 1: ה-API של GitHub
+    if let Ok(resp) = client()
+        .get("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest")
+        .send()
+        .await
+    {
+        if let Ok(rel) = resp.json::<Value>().await {
+            let tag = rel["tag_name"].as_str().unwrap_or("").to_string();
+            if let Some(assets) = rel["assets"].as_array() {
+                let pick = assets.iter().find(|a| {
+                    let n = a["name"].as_str().unwrap_or("").to_lowercase();
+                    let flavor = if variant == "vulkan" {
+                        n.contains("vulkan")
+                    } else {
+                        n.contains("cpu") || n.contains("avx2")
+                    };
+                    n.ends_with(".zip") && n.contains("win") && n.contains("x64") && !n.contains("cudart") && flavor
+                });
+                if let Some(u) = pick.and_then(|a| a["browser_download_url"].as_str()) {
+                    return Ok((tag, u.to_string()));
+                }
+            }
+        }
+    }
+    // דרך 2: ללא ה-API. מזהים את הגרסה לפי ההפניה של github.com
+    let r = client()
+        .get("https://github.com/ggml-org/llama.cpp/releases/latest")
+        .send()
+        .await
+        .map_err(|e| format!("שגיאת רשת: {}", net_err(&e)))?;
+    let tag = r.url().path().rsplit('/').next().unwrap_or("").to_string();
+    if tag.is_empty() {
+        return Err("לא ניתן לזהות את הגרסה האחרונה של המנוע".into());
+    }
+    let names: Vec<String> = if variant == "vulkan" {
+        vec![format!("llama-{tag}-bin-win-vulkan-x64.zip")]
+    } else {
+        vec![
+            format!("llama-{tag}-bin-win-cpu-x64.zip"),
+            format!("llama-{tag}-bin-win-avx2-x64.zip"),
+        ]
+    };
+    for n in names {
+        let u = format!("https://github.com/ggml-org/llama.cpp/releases/download/{tag}/{n}");
+        if let Ok(h) = client().head(&u).send().await {
+            if h.status().is_success() {
+                return Ok((tag, u));
+            }
+        }
+    }
+    Err("לא נמצאה חבילת Windows מתאימה למנוע".into())
+}
+
 #[tauri::command]
 async fn install_engine(
     app: AppHandle,
@@ -380,30 +446,7 @@ async fn install_engine(
 ) -> Result<String, String> {
     kill_server(&state);
 
-    let rel: Value = client()
-        .get("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest")
-        .send()
-        .await
-        .map_err(|e| format!("שגיאת רשת: {e}"))?
-        .json()
-        .await
-        .map_err(|e| e.to_string())?;
-    let tag = rel["tag_name"].as_str().unwrap_or("").to_string();
-    let assets = rel["assets"].as_array().ok_or("לא נמצאו קבצים בגרסה האחרונה")?;
-
-    let pick = assets.iter().find(|a| {
-        let n = a["name"].as_str().unwrap_or("").to_lowercase();
-        let flavor = if variant == "vulkan" {
-            n.contains("vulkan")
-        } else {
-            n.contains("cpu") || n.contains("avx2")
-        };
-        n.ends_with(".zip") && n.contains("win") && n.contains("x64") && !n.contains("cudart") && flavor
-    });
-    let url = pick
-        .and_then(|a| a["browser_download_url"].as_str())
-        .ok_or("לא נמצאה חבילת Windows מתאימה בגרסה האחרונה של llama.cpp")?
-        .to_string();
+    let (tag, url) = resolve_engine(&variant).await?;
 
     let zip_path = data_dir(&app)?.join("engine.zip");
     let _ = fs::remove_file(&zip_path);
@@ -510,6 +553,44 @@ fn stop_server(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
+async fn import_engine_zip(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<(), String> {
+    kill_server(&state);
+    let out = data_dir(&app)?.join("engine");
+    let _ = fs::remove_dir_all(&out);
+    fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    let (z, o) = (PathBuf::from(path), out.clone());
+    tokio::task::spawn_blocking(move || extract_zip(&z, &o))
+        .await
+        .map_err(|e| e.to_string())??;
+    if find_file(&out, "llama-server.exe").is_none() {
+        let _ = fs::remove_dir_all(&out);
+        return Err("בקובץ שנבחר אין llama-server.exe. יש לבחור חבילת llama.cpp ל-Windows (קובץ zip)".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn import_model_file(app: AppHandle, path: String) -> Result<String, String> {
+    let src = PathBuf::from(&path);
+    let name = src
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .ok_or("נתיב לא תקין")?;
+    if !name.to_lowercase().ends_with(".gguf") {
+        return Err("יש לבחור קובץ בפורמט GGUF".into());
+    }
+    let dest = sub_dir(&app, "models")?.join(&name);
+    tokio::task::spawn_blocking(move || fs::copy(&src, &dest).map(|_| ()).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(name)
+}
+
+#[tauri::command]
 fn cancel_chat(state: State<'_, AppState>) {
     state.stop.store(true, Ordering::SeqCst);
 }
@@ -604,7 +685,9 @@ async fn check_update(app: AppHandle) -> Result<Value, String> {
 
 #[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
-    if !(url.starts_with("https://github.com/u88-1/") || url.starts_with("https://huggingface.co/")) {
+    if !(url.starts_with("https://github.com/u88-1/")
+        || url.starts_with("https://github.com/ggml-org/llama.cpp/")
+        || url.starts_with("https://huggingface.co/")) {
         return Err("כתובת לא מורשית".into());
     }
     #[cfg(windows)]
@@ -689,6 +772,8 @@ fn main() {
             start_server,
             stop_server,
             chat,
+            import_engine_zip,
+            import_model_file,
             cancel_chat,
             check_update,
             open_url,

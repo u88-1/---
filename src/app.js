@@ -569,6 +569,35 @@ async function checkUpdate() {
   } catch (_) { /* אין אינטרנט: מתעלמים */ }
 }
 
+// ---------- ייבוא ידני (למקרה של חסימת רשת) ----------
+$("#manualBtn").addEventListener("click", () => {
+  showTab("models");
+  toast("כאן אפשר לייבא קבצים שהורדו ידנית בדפדפן");
+});
+$("#engPage").addEventListener("click", () => invoke("open_url", { url: "https://github.com/ggml-org/llama.cpp/releases/latest" }).catch((e) => toast(e, true)));
+$("#engImport").addEventListener("click", async () => {
+  if (S.busy) return;
+  const path = await open({ multiple: false, filters: [{ name: "חבילת מנוע (zip)", extensions: ["zip"] }] });
+  if (!path) return;
+  S.busy = true;
+  setProg("#engProg", "מחלץ את המנוע…", 0, 0);
+  try { await invoke("import_engine_zip", { path }); toast("המנוע יובא בהצלחה"); } catch (e) { toast(e, true); }
+  hideProg("#engProg");
+  S.busy = false;
+  refresh();
+});
+$("#modImport").addEventListener("click", async () => {
+  if (S.busy) return;
+  const path = await open({ multiple: false, filters: [{ name: "מודל GGUF", extensions: ["gguf"] }] });
+  if (!path) return;
+  S.busy = true;
+  setProg("#modProg", "מעתיק את המודל לתיקיית התוכנה… (יכול לקחת דקה)", 0, 0);
+  try { await invoke("import_model_file", { path }); toast("המודל יובא בהצלחה. אפשר לטעון אותו מהרשימה"); } catch (e) { toast(e, true); }
+  hideProg("#modProg");
+  S.busy = false;
+  refresh();
+});
+
 applyPrefs();
 renderHist();
 refresh();

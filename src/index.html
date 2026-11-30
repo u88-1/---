@@ -44,6 +44,7 @@
         <div class="row">
           <button class="primary big" id="quickBtn">הכן הכול אוטומטית</button>
           <span id="setupMsg" class="muted"></span>
+          <button id="manualBtn" class="ghost">בעיית רשת? ייבוא ידני של הקבצים</button>
         </div>
         <div id="setupProg" class="prog hidden"><div class="bar"><i></i></div><span></span><button id="cancelSetup" class="ghost">בטל</button></div>
       </div>
@@ -126,6 +127,8 @@
             <option value="cpu">מעבד בלבד (CPU)</option>
           </select>
           <button class="primary" id="engBtn">הורד והתקן מנוע</button>
+          <button id="engImport">יש לי כבר קובץ מנוע (zip)</button>
+          <button id="engPage" class="ghost">פתח את דף ההורדה</button>
           <span id="engState" class="muted"></span>
         </div>
         <div id="engProg" class="prog hidden"><div class="bar"><i></i></div><span></span></div>
@@ -136,6 +139,7 @@
         <div class="row">
           <input id="q" type="text" value="DictaLM" placeholder="חיפוש ב-Hugging Face">
           <button class="primary" id="searchBtn">חפש</button>
+          <button id="modImport">ייבוא קובץ מודל (gguf) מהמחשב</button>
         </div>
         <div class="split">
           <div>
@@ -201,6 +205,7 @@
         <h2>פתרון תקלות</h2>
         <ul>
           <li><b>"המנוע נסגר" בזמן הטעינה:</b> אין מספיק זיכרון. בחר מודל קטן יותר, או הקטן את גודל ההקשר, או עבור ל"מעבד בלבד".</li>
+          <li><b>"שגיאת רשת" בהורדה:</b> לרוב סינון אינטרנט או אנטי-וירוס חוסמים את ההורדה. נסה שוב, או השתמש בייבוא ידני: מורידים את הקובץ בדפדפן, ובלשונית "מודלים ומנוע" לוחצים "יש לי כבר קובץ מנוע" או "ייבוא קובץ מודל". הטקסט המלא של השגיאה מופיע בהודעה, ואפשר לשלוח אותו למפתח.</li>
           <li><b>הורדה נתקעה:</b> לחץ "בטל" והורד שוב. ההורדה תמשיך מהמקום שבו נעצרה.</li>
           <li><b>קובץ doc ישן לא נפתח:</b> פתח אותו ב-Word ושמור כ-docx.</li>
           <li><b>Windows מציג אזהרת SmartScreen:</b> התוכנה אינה חתומה דיגיטלית. לחץ "מידע נוסף" ואז "הפעל בכל זאת".</li>
