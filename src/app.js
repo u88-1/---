@@ -427,22 +427,33 @@ async function summarize() {
 
   try {
     let work = text, round = 0;
+    const est = Math.ceil(work.length / chunkChars);
+    if (est > 10 && !confirm(`המסמך יחולק ל-${est} חלקים, וסיכום כזה יכול לקחת זמן רב (תלוי במחשב ובמודל). להמשיך?\n\nטיפ: מודל קטן יותר, או סיכום פרקים בנפרד, מהירים יותר.`)) {
+      throw new Error("__cancel__");
+    }
     while (work.length > chunkChars && round < 4) {
       round++;
       const chunks = splitChunks(work, chunkChars);
       const partial = [];
+      const tr = Date.now();
       for (let i = 0; i < chunks.length; i++) {
         check();
-        setProg("#sumProg", `סבב ${round}: מסכם חלק ${i + 1} מתוך ${chunks.length}`, i, chunks.length + 1);
+        let eta = "";
+        if (i > 0) {
+          const left = Math.round(((Date.now() - tr) / i) * (chunks.length - i) / 60000);
+          eta = left >= 1 ? ` · נותרו בערך ${left} דקות` : " · פחות מדקה לסיום הסבב";
+        }
+        setProg("#sumProg", `סבב ${round}: מסכם חלק ${i + 1} מתוך ${chunks.length}${eta}`, i, chunks.length + 1);
         partial.push(await invoke("chat", {
           system: SYSTEM,
-          user: `סכם בקצרה ובדיוק את קטע המסמך הבא (חלק ${i + 1} מתוך ${chunks.length}). שמור על כל העובדות, השמות והמספרים החשובים.\n\n${chunks[i]}`,
-          maxTokens: 700,
+          user: `סכם את קטע המסמך הבא (חלק ${i + 1} מתוך ${chunks.length}) ב-4 עד 6 משפטים קצרים. שמור על העובדות, השמות והמספרים החשובים בלבד.\n\n${chunks[i]}`,
+          maxTokens: 320,
           stream: false,
         }));
       }
       work = partial.join("\n\n");
     }
+
     check();
     setProg("#sumProg", "מנסח את הסיכום הסופי…", 0, 0);
     S.live = ""; S.looped = false;
