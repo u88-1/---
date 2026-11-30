@@ -16,6 +16,7 @@
     </div>
     <nav>
       <button class="nav active" data-tab="summary">סיכום מסמך</button>
+      <button class="nav" data-tab="history">היסטוריית סיכומים</button>
       <button class="nav" data-tab="models">מודלים ומנוע</button>
       <button class="nav" data-tab="help">עזרה והוראות</button>
     </nav>
@@ -28,6 +29,7 @@
   <main>
     <!-- ================= סיכום ================= -->
     <section id="tab-summary" class="view active">
+      <div id="update" class="banner hidden"><span id="updateMsg"></span> <button id="updateBtn" class="primary">להורדה</button></div>
       <h1>סיכום מסמך</h1>
 
       <div id="setup" class="card setup hidden">
@@ -102,6 +104,13 @@
           <div id="outMeta" class="muted small"></div>
         </div>
       </div>
+    </section>
+
+    <!-- ================= היסטוריה ================= -->
+    <section id="tab-history" class="view">
+      <div class="row between"><h1>היסטוריית סיכומים</h1><button id="clearHist" class="danger">מחק הכול</button></div>
+      <p class="muted">הסיכומים נשמרים רק על המחשב שלך (עד 30 אחרונים).</p>
+      <ul id="histList" class="list tall"></ul>
     </section>
 
     <!-- ================= מודלים ================= -->

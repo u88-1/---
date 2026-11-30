@@ -23,6 +23,7 @@ struct AppState {
     server: Mutex<Option<Child>>,
     loaded: Mutex<String>,
     cancel: AtomicBool,
+    stop: AtomicBool,
 }
 
 #[derive(Serialize, Clone)]
@@ -457,6 +458,8 @@ async fn start_server(
             ctx_s.as_str(),
             "-ngl",
             ngl.as_str(),
+            "-np",
+            "1",
             "--jinja",
         ])
         .stdin(Stdio::null())
@@ -507,7 +510,20 @@ fn stop_server(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-async fn chat(system: String, user: String, max_tokens: u32) -> Result<String, String> {
+fn cancel_chat(state: State<'_, AppState>) {
+    state.stop.store(true, Ordering::SeqCst);
+}
+
+#[tauri::command]
+async fn chat(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    system: String,
+    user: String,
+    max_tokens: u32,
+    stream: bool,
+) -> Result<String, String> {
+    state.stop.store(false, Ordering::SeqCst);
     let c = reqwest::Client::builder()
         .timeout(Duration::from_secs(3600))
         .build()
@@ -519,7 +535,7 @@ async fn chat(system: String, user: String, max_tokens: u32) -> Result<String, S
         ],
         "temperature": 0.3,
         "max_tokens": max_tokens,
-        "stream": false
+        "stream": stream
     });
     let r = c
         .post(format!("http://127.0.0.1:{PORT}/v1/chat/completions"))
@@ -531,15 +547,76 @@ async fn chat(system: String, user: String, max_tokens: u32) -> Result<String, S
         let t = r.text().await.unwrap_or_default();
         return Err(format!("שגיאת מודל: {t}"));
     }
-    let v: Value = r.json().await.map_err(|e| e.to_string())?;
-    let mut t = v["choices"][0]["message"]["content"]
-        .as_str()
-        .unwrap_or("")
-        .to_string();
-    if let Some(i) = t.find("</think>") {
-        t = t[i + 8..].to_string();
+
+    let mut text = String::new();
+    if !stream {
+        let v: Value = r.json().await.map_err(|e| e.to_string())?;
+        text = v["choices"][0]["message"]["content"].as_str().unwrap_or("").to_string();
+    } else {
+        let mut s = r.bytes_stream();
+        let mut buf: Vec<u8> = vec![];
+        while let Some(chunk) = s.next().await {
+            if state.stop.load(Ordering::SeqCst) {
+                break; // סגירת החיבור עוצרת את היצירה במנוע
+            }
+            let chunk = chunk.map_err(|e| format!("החיבור למודל נקטע: {e}"))?;
+            buf.extend_from_slice(&chunk);
+            while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+                let line: Vec<u8> = buf.drain(..=pos).collect();
+                let line = String::from_utf8_lossy(&line).trim().to_string();
+                if let Some(data) = line.strip_prefix("data:") {
+                    let data = data.trim();
+                    if data == "[DONE]" {
+                        continue;
+                    }
+                    if let Ok(v) = serde_json::from_str::<Value>(data) {
+                        if let Some(t) = v["choices"][0]["delta"]["content"].as_str() {
+                            text.push_str(t);
+                            let _ = app.emit("token", t.to_string());
+                        }
+                    }
+                }
+            }
+        }
     }
-    Ok(t.trim().to_string())
+    if let Some(i) = text.find("</think>") {
+        text = text[i + 8..].to_string();
+    }
+    Ok(text.trim().to_string())
+}
+
+#[tauri::command]
+async fn check_update(app: AppHandle) -> Result<Value, String> {
+    let v: Value = client()
+        .get("https://api.github.com/repos/u88-1/---/releases/latest")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?
+        .json()
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({
+        "current": app.package_info().version.to_string(),
+        "latest": v["tag_name"],
+        "url": v["html_url"]
+    }))
+}
+
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    if !(url.starts_with("https://github.com/u88-1/") || url.starts_with("https://huggingface.co/")) {
+        return Err("כתובת לא מורשית".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", url.as_str()])
+            .creation_flags(0x0800_0000)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -612,6 +689,9 @@ fn main() {
             start_server,
             stop_server,
             chat,
+            cancel_chat,
+            check_update,
+            open_url,
             read_document,
             save_text,
             save_docx

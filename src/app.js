@@ -75,7 +75,7 @@ async function refresh() {
   const pill = $("#pill");
   if (st.server_running && st.loaded_model) {
     pill.className = "pill on";
-    pill.textContent = "מוכן: " + st.loaded_model.replace(/\.gguf$/i, "");
+    pill.textContent = "מוכן: " + st.loaded_model.replace(/\.(q\d\w*|f16|bf16)?\.?gguf$/i, "").replace(/\.gguf$/i, "");
   } else {
     pill.className = "pill off";
     pill.textContent = "אין מודל טעון";
@@ -143,8 +143,9 @@ async function quickSetup() {
     }
     stepState("engine", "done");
 
-    let name = S.status.models.length ? S.status.models[0].name : null;
-    if (!S.status.models.length || (preset && !modelMatchesPreset(preset))) {
+    let have = S.status.models.find((m) => matchPreset(preset, m));
+    let name = have ? have.name : null;
+    if (!have) {
       stepState("model", "now");
       setProg("#setupProg", "מחפש את הגרסה המתאימה…", 0, 0);
       const files = await invoke("list_repo_files", { repo: preset.repo });
@@ -172,10 +173,10 @@ async function quickSetup() {
   await refresh();
 }
 
-// האם קיים מודל מקומי שמתאים לבחירה (לפי שם המאגר)
-function modelMatchesPreset(p) {
-  const key = p.id === "12b" ? /nemotron|12b/i : /dictalm2/i;
-  return S.status.models.some((m) => key.test(m.name));
+// האם קובץ מודל מקומי שייך לבחירה
+function matchPreset(p, m) {
+  const key = p.id === "12b" ? /nemotron/i : /dictalm2/i;
+  return key.test(m.name);
 }
 
 $("#quickBtn").addEventListener("click", quickSetup);
@@ -294,7 +295,14 @@ function renderLocal() {
 
 async function doLoad(name) {
   const ctx = +$("#ctx").value;
-  await invoke("start_server", { model: name, ctx, gpuLayers: +$("#ngl").value });
+  const ngl = +$("#ngl").value;
+  try {
+    await invoke("start_server", { model: name, ctx, gpuLayers: ngl });
+  } catch (e) {
+    if (ngl === 0) throw e;
+    toast("הטעינה עם כרטיס המסך נכשלה. מנסה במעבד בלבד…");
+    await invoke("start_server", { model: name, ctx, gpuLayers: 0 });
+  }
   S.ctx = ctx;
 }
 async function loadModel(name) {
@@ -320,6 +328,7 @@ async function loadPath(path) {
     const text = await invoke("read_document", { path });
     $("#docText").value = text.replace(/\n{3,}/g, "\n\n").trim();
     const name = String(path).split(/[\\/]/).pop();
+    S.docName = name;
     $("#dropTitle").textContent = name;
     $("#fileInfo").textContent = "נטען. אפשר להחליף קובץ בלחיצה";
     $("#drop").classList.add("has");
@@ -402,7 +411,7 @@ async function summarize() {
   const chunkChars = Math.max(3000, Math.floor((S.ctx - 1800 - len.tok) * 1.8));
 
   const t0 = Date.now();
-  S.cancel = false; S.busy = true;
+  S.cancel = false; S.busy = true; S.docName = S.docName || "";
   $("#runBtn").disabled = true;
   $("#stopBtn").classList.remove("hidden");
   setOut("", true);
@@ -421,23 +430,34 @@ async function summarize() {
           system: SYSTEM,
           user: `סכם בקצרה ובדיוק את קטע המסמך הבא (חלק ${i + 1} מתוך ${chunks.length}). שמור על כל העובדות, השמות והמספרים החשובים.\n\n${chunks[i]}`,
           maxTokens: 700,
+          stream: false,
         }));
       }
       work = partial.join("\n\n");
     }
     check();
     setProg("#sumProg", "מנסח את הסיכום הסופי…", 0, 0);
+    S.live = "";
+    $("#out").classList.remove("empty");
+    $("#out").classList.add("live");
     const final = await invoke("chat", {
       system: SYSTEM,
       user: (round > 0
         ? "להלן סיכומי ביניים של חלקים שונים ממסמך אחד. אחד אותם לסיכום אחד קוהרנטי, ללא כפילויות. "
         : "סכם את המסמך הבא. ") + finalRules + "\n\n" + work,
       maxTokens: len.tok,
+      stream: true,
     });
+    $("#out").classList.remove("live");
     setOut(final, !final);
-    $("#outMeta").textContent = `הסיכום הושלם תוך ${Math.round((Date.now() - t0) / 1000)} שניות. כדאי לבדוק מספרים ושמות מול המקור.`;
+    const secs = Math.round((Date.now() - t0) / 1000);
+    $("#outMeta").textContent = S.cancel
+      ? "הסיכום הופסק באמצע, והטקסט שנוצר עד כה נשמר."
+      : `הסיכום הושלם תוך ${secs} שניות. כדאי לבדוק מספרים ושמות מול המקור.`;
+    if (final) addHistory(final);
   } catch (e) {
-    if (String(e?.message || e).includes("__cancel__")) { toast("הסיכום הופסק"); setOut("", true); $("#out").textContent = "הסיכום הופסק."; }
+    $("#out").classList.remove("live");
+    if (String(e?.message || e).includes("__cancel__")) { toast("הסיכום הופסק"); setOut("הסיכום הופסק.", true); }
     else { toast(e, true); setOut("", true); }
   }
   hideProg("#sumProg");
@@ -446,7 +466,19 @@ async function summarize() {
   $("#stopBtn").classList.add("hidden");
 }
 $("#runBtn").addEventListener("click", summarize);
-$("#stopBtn").addEventListener("click", () => { S.cancel = true; toast("עוצר בסיום השלב הנוכחי…"); });
+$("#stopBtn").addEventListener("click", () => { S.cancel = true; invoke("cancel_chat"); toast("עוצר…"); });
+
+// הצגה חיה של הטקסט בזמן יצירה
+function cleanThink(t) {
+  const i = t.indexOf("</think>");
+  if (i >= 0) return t.slice(i + 8).trimStart();
+  return t.trimStart().startsWith("<think>") ? "המודל חושב…" : t;
+}
+listen("token", (ev) => {
+  if (S.live === undefined) return;
+  S.live += ev.payload;
+  $("#out").textContent = cleanThink(S.live);
+});
 
 // ---------- ייצוא ----------
 $("#copyBtn").addEventListener("click", async () => {
@@ -470,4 +502,74 @@ $("#saveDocxBtn").addEventListener("click", async () => {
   } catch (e) { toast(e, true); }
 });
 
+// ---------- היסטוריה ----------
+const HKEY = "history.v1";
+const loadHist = () => { try { return JSON.parse(localStorage.getItem(HKEY) || "[]"); } catch { return []; } };
+const saveHist = (a) => { try { localStorage.setItem(HKEY, JSON.stringify(a.slice(0, 30))); } catch {} };
+
+function addHistory(text) {
+  const doc = $("#docText").value.trim();
+  const title = S.docName || doc.slice(0, 40).replace(/\s+/g, " ") || "ללא שם";
+  const a = loadHist();
+  a.unshift({ id: Date.now(), title, date: new Date().toLocaleString("he-IL"), text });
+  saveHist(a);
+  renderHist();
+}
+
+function renderHist() {
+  const ul = $("#histList");
+  ul.replaceChildren();
+  const a = loadHist();
+  if (!a.length) { ul.append(h("li", {}, h("span", { class: "muted" }, "עדיין אין סיכומים שמורים"))); return; }
+  for (const it of a) {
+    ul.append(
+      h("li", {},
+        h("span", { class: "title" }, h("b", {}, it.title), h("span", { class: "muted small" }, it.date)),
+        h("span", { class: "acts" },
+          h("button", { class: "primary", onclick: () => { setOut(it.text, false); $("#outMeta").textContent = "מהיסטוריה: " + it.date; showTab("summary"); } }, "הצג"),
+          h("button", { onclick: async () => { await navigator.clipboard.writeText(it.text); toast("הועתק"); } }, "העתק"),
+          h("button", { class: "danger", onclick: () => { saveHist(loadHist().filter((x) => x.id !== it.id)); renderHist(); } }, "מחק")))
+    );
+  }
+}
+$("#clearHist").addEventListener("click", () => { if (confirm("למחוק את כל ההיסטוריה?")) { saveHist([]); renderHist(); } });
+
+// ---------- זכירת העדפות ----------
+const PKEY = "prefs.v1";
+function applyPrefs() {
+  try {
+    const p = JSON.parse(localStorage.getItem(PKEY) || "{}");
+    for (const id of ["optLen", "optStyle"]) {
+      const b = document.querySelector(`#${id} button[data-v="${p[id]}"]`);
+      if (b) document.querySelectorAll(`#${id} button`).forEach((x) => x.classList.toggle("on", x === b));
+    }
+  } catch {}
+}
+document.querySelectorAll(".seg").forEach((seg) =>
+  seg.addEventListener("click", () => {
+    try { localStorage.setItem(PKEY, JSON.stringify({ optLen: segVal("optLen"), optStyle: segVal("optStyle") })); } catch {}
+  })
+);
+
+// ---------- בדיקת עדכון ----------
+const newer = (a, b) => {
+  const f = (v) => String(v).replace(/^v/, "").split(".").map(Number);
+  const [x, y] = [f(a), f(b)];
+  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  return false;
+};
+async function checkUpdate() {
+  try {
+    const u = await invoke("check_update");
+    if (u.latest && newer(u.latest, u.current)) {
+      $("#updateMsg").textContent = `יצאה גרסה חדשה: \u2066${u.latest}\u2069 · הגרסה שלך: \u2066${u.current}\u2069`;
+      $("#updateBtn").onclick = () => invoke("open_url", { url: u.url });
+      $("#update").classList.remove("hidden");
+    }
+  } catch (_) { /* אין אינטרנט: מתעלמים */ }
+}
+
+applyPrefs();
+renderHist();
 refresh();
+checkUpdate();
