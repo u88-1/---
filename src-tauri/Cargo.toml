@@ -1,6 +1,6 @@
 [package]
 name = "dicta-summarizer"
-version = "0.4.1"
+version = "0.4.2"
 description = "מסכם מסמכים מקומי מבוסס DictaLM"
 edition = "2021"
 

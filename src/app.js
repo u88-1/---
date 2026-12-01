@@ -459,14 +459,32 @@ async function summarize() {
     S.live = ""; S.looped = false;
     $("#out").classList.remove("empty");
     $("#out").classList.add("live");
-    const final = await invoke("chat", {
+    const finalPrompt = (extra = "") =>
+      (round > 0
+        ? "להלן סיכומי ביניים של חלקים שונים ממסמך אחד. ייתכנו בהם כפילויות. אחד אותם לסיכום אחד קוהרנטי, ללא חזרות. "
+        : "סכם את המסמך הבא. ") + finalRules + extra + "\n\n" + work;
+    let final = await invoke("chat", {
       system: SYSTEM,
-      user: (round > 0
-        ? "להלן סיכומי ביניים של חלקים שונים ממסמך אחד. אחד אותם לסיכום אחד קוהרנטי, ללא כפילויות. "
-        : "סכם את המסמך הבא. ") + finalRules + "\n\n" + work,
+      user: finalPrompt(),
       maxTokens: len.tok,
       stream: true,
     });
+    // המודל נכנס ללולאה: ניסיון נוסף עם יותר גיוון, ובקשה לסיכום קצר יותר
+    if (S.looped && !S.cancel) {
+      toast("המודל התחיל לחזור על עצמו. מנסה שוב בהגדרות אחרות…");
+      const first = final;
+      S.live = ""; S.looped = false;
+      setProg("#sumProg", "ניסיון נוסף לנסח את הסיכום…", 0, 0);
+      const second = await invoke("chat", {
+        system: SYSTEM,
+        user: finalPrompt(" כתוב בקצרה, כל משפט פעם אחת בלבד, ובלי לחזור על רעיונות."),
+        maxTokens: Math.min(len.tok, 700),
+        stream: true,
+        temperature: 0.7,
+        repeatPenalty: 1.25,
+      });
+      final = S.looped && first.length > second.length ? first : second;
+    }
     $("#out").classList.remove("live");
     setOut(final, !final);
     const secs = Math.round((Date.now() - t0) / 1000);

@@ -643,6 +643,8 @@ async fn chat(
     user: String,
     max_tokens: u32,
     stream: bool,
+    temperature: Option<f64>,
+    repeat_penalty: Option<f64>,
 ) -> Result<String, String> {
     state.stop.store(false, Ordering::SeqCst);
     let c = reqwest::Client::builder()
@@ -654,9 +656,9 @@ async fn chat(
             { "role": "system", "content": system },
             { "role": "user", "content": user }
         ],
-        "temperature": 0.3,
+        "temperature": temperature.unwrap_or(0.3),
         "top_p": 0.9,
-        "repeat_penalty": 1.12,
+        "repeat_penalty": repeat_penalty.unwrap_or(1.12),
         "max_tokens": max_tokens,
         "stream": stream
     });
