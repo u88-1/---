@@ -77,7 +77,7 @@ button.danger{color:var(--bad)}
 .seg button.on{background:var(--accent);color:var(--accent-ink);font-weight:600}
 
 /* ---------- תוצאה ---------- */
-.out{white-space:pre-wrap;flex:1;font-size:16.5px;line-height:1.85;padding:6px 2px}
+.out{white-space:pre-wrap;flex:1;overflow:auto;max-height:calc(100vh - 230px);font-size:16.5px;line-height:1.85;padding:6px 2px}
 .out.empty{color:var(--muted);font-size:15px}
 
 /* ---------- הכנה ראשונית ---------- */
@@ -142,3 +142,6 @@ code{background:var(--bg);padding:1px 6px;border-radius:5px}
 .seg.wrap button{border:0;border-bottom:1px solid var(--line)}
 .seg.wrap button:nth-child(odd){border-inline-end:1px solid var(--line)}
 .seg.wrap button:nth-last-child(-n+2){border-bottom:0}
+
+label.chk{flex-direction:row;align-items:center;gap:8px;margin:6px 0;color:var(--ink);font-size:14px}
+label.chk input{width:auto}

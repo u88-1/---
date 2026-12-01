@@ -369,6 +369,11 @@ const LEN = {
   medium: { ins: "הסיכום יהיה באורך בינוני: כ-10 משפטים.", tok: 1000 },
   long: { ins: "הסיכום יהיה מפורט ויכסה את כל הנושאים החשובים.", tok: 2000 },
 };
+const PART = {
+  short: { ins: "סכם ב-2 עד 3 משפטים.", tok: 230 },
+  medium: { ins: "סכם ב-4 עד 6 משפטים.", tok: 420 },
+  long: { ins: "סכם בפירוט, 8 עד 10 משפטים.", tok: 700 },
+};
 const STYLE = {
   paragraph: "כתוב בפסקאות רציפות.",
   bullets: "כתוב כרשימת נקודות.",
@@ -407,98 +412,108 @@ function setOut(text, empty) {
   $("#copyBtn").disabled = $("#saveBtn").disabled = $("#saveDocxBtn").disabled = !has;
 }
 
+// מבצע יצירה אחת בסטרימינג. הטקסט מופיע בזמן אמת אחרי S.base
+async function streamPart(user, maxTokens, extra = {}) {
+  S.live = ""; S.looped = false;
+  const out = await invoke("chat", { system: SYSTEM, user, maxTokens, stream: true, ...extra });
+  S.live = "";
+  return out;
+}
+
 async function summarize() {
   const text = $("#docText").value.trim();
   if (!text) return toast("אין טקסט לסיכום. בחר קובץ או הדבק טקסט", true);
   if (!S.status?.server_running) return toast("קודם צריך להכין ולטעון מודל (ההכנה מופיעה בראש המסך)", true);
 
-  const len = LEN[segVal("optLen")];
+  const lenKey = segVal("optLen");
+  const L = LEN[lenKey], P = PART[lenKey];
   const style = STYLE[segVal("optStyle")];
   const focus = $("#optFocus").value.trim();
-  const finalRules = `${len.ins} ${style}${focus ? " שים דגש מיוחד על: " + focus + "." : ""}`;
-  const chunkChars = Math.max(3000, Math.floor((S.ctx - 1800 - len.tok) * 1.8));
+  const focusTxt = focus ? " שים דגש מיוחד על: " + focus + "." : "";
+  const singleChars = Math.max(3000, Math.floor((S.ctx - 1800 - L.tok) * 1.8));
+  const partChars = Math.min(6000, Math.max(3000, Math.floor((S.ctx - 1500 - P.tok) * 1.8)));
 
   const t0 = Date.now();
-  S.cancel = false; S.busy = true; S.docName = S.docName || "";
+  S.cancel = false; S.busy = true; S.base = ""; S.live = ""; S.looped = false;
+  let loops = 0;
   $("#runBtn").disabled = true;
   $("#stopBtn").classList.remove("hidden");
   setOut("", true);
+  $("#out").classList.remove("empty");
+  $("#out").classList.add("live");
   $("#outMeta").textContent = "";
+  let sections = 1;
 
   try {
-    let work = text, round = 0;
-    const est = Math.ceil(work.length / chunkChars);
-    if (est > 10 && !confirm(`המסמך יחולק ל-${est} חלקים, וסיכום כזה יכול לקחת זמן רב (תלוי במחשב ובמודל). להמשיך?\n\nטיפ: מודל קטן יותר, או סיכום פרקים בנפרד, מהירים יותר.`)) {
-      throw new Error("__cancel__");
-    }
-    while (work.length > chunkChars && round < 4) {
-      round++;
-      const chunks = splitChunks(work, chunkChars);
-      const partial = [];
+    if (text.length <= singleChars) {
+      // מסמך קצר: סיכום אחד, מוצג בזמן אמת
+      setProg("#sumProg", "מנסח את הסיכום…", 0, 0);
+      const prompt = (extra = "") => "סכם את המסמך הבא. " + L.ins + " " + style + focusTxt + extra + "\n\n" + text;
+      let out = await streamPart(prompt(), L.tok);
+      if (S.looped && !S.cancel) {
+        toast("המודל התחיל לחזור על עצמו. מנסה שוב בהגדרות אחרות…");
+        const first = out;
+        const second = await streamPart(prompt(" כתוב בקצרה, כל משפט פעם אחת בלבד."), Math.min(L.tok, 700), { temperature: 0.7, repeatPenalty: 1.25 });
+        out = S.looped && first.length > second.length ? first : second;
+        if (S.looped) loops++;
+      } else if (S.looped) loops++;
+      S.base = out;
+    } else {
+      // מסמך ארוך: כל חלק מסוכם ומוצג מיד כשהוא מוכן
+      const chunks = splitChunks(text, partChars);
+      sections = chunks.length;
+      const parts = [];
       const tr = Date.now();
       for (let i = 0; i < chunks.length; i++) {
-        check();
+        if (S.cancel) break;
         let eta = "";
         if (i > 0) {
           const left = Math.round(((Date.now() - tr) / i) * (chunks.length - i) / 60000);
-          eta = left >= 1 ? ` · נותרו בערך ${left} דקות` : " · פחות מדקה לסיום הסבב";
+          eta = left >= 1 ? ` · נותרו בערך ${left} דקות` : " · פחות מדקה לסיום";
         }
-        setProg("#sumProg", `סבב ${round}: מסכם חלק ${i + 1} מתוך ${chunks.length}${eta}`, i, chunks.length + 1);
-        partial.push(await invoke("chat", {
-          system: SYSTEM,
-          user: `סכם את קטע המסמך הבא (חלק ${i + 1} מתוך ${chunks.length}) ב-4 עד 6 משפטים קצרים. שמור על העובדות, השמות והמספרים החשובים בלבד.\n\n${chunks[i]}`,
-          maxTokens: 320,
-          stream: false,
-        }));
+        setProg("#sumProg", `מסכם חלק ${i + 1} מתוך ${chunks.length}${eta}`, i, chunks.length);
+        S.base += `— חלק ${i + 1} מתוך ${chunks.length} —\n`;
+        renderLive();
+        const part = await streamPart(
+          `זה קטע ${i + 1} מתוך ${chunks.length} ממסמך ארוך. ${P.ins} ${style}${focusTxt} כתוב רק על מה שנאמר בקטע הזה.\n\n${chunks[i]}`,
+          P.tok
+        );
+        if (S.looped) loops++;
+        parts.push(part);
+        S.base += part + "\n\n";
+        renderLive();
       }
-      work = partial.join("\n\n");
+      if (!S.cancel && parts.length > 1 && $("#optOverview").checked) {
+        const joined = parts.join("\n\n");
+        if (joined.length <= singleChars * 0.9) {
+          setProg("#sumProg", "מנסח תקציר כללי…", 0, 0);
+          S.base += "— תקציר כללי —\n";
+          renderLive();
+          const ov = await streamPart(
+            "להלן סיכומים של חלקי מסמך אחד, לפי הסדר. כתוב תקציר כללי קצר של כל המסמך ב-5 עד 7 משפטים, בלי לחזור על עצמך.\n\n" + joined,
+            320
+          );
+          S.base += ov;
+        }
+      }
     }
-
-    check();
-    setProg("#sumProg", "מנסח את הסיכום הסופי…", 0, 0);
-    S.live = ""; S.looped = false;
-    $("#out").classList.remove("empty");
-    $("#out").classList.add("live");
-    const finalPrompt = (extra = "") =>
-      (round > 0
-        ? "להלן סיכומי ביניים של חלקים שונים ממסמך אחד. ייתכנו בהם כפילויות. אחד אותם לסיכום אחד קוהרנטי, ללא חזרות. "
-        : "סכם את המסמך הבא. ") + finalRules + extra + "\n\n" + work;
-    let final = await invoke("chat", {
-      system: SYSTEM,
-      user: finalPrompt(),
-      maxTokens: len.tok,
-      stream: true,
-    });
-    // המודל נכנס ללולאה: ניסיון נוסף עם יותר גיוון, ובקשה לסיכום קצר יותר
-    if (S.looped && !S.cancel) {
-      toast("המודל התחיל לחזור על עצמו. מנסה שוב בהגדרות אחרות…");
-      const first = final;
-      S.live = ""; S.looped = false;
-      setProg("#sumProg", "ניסיון נוסף לנסח את הסיכום…", 0, 0);
-      const second = await invoke("chat", {
-        system: SYSTEM,
-        user: finalPrompt(" כתוב בקצרה, כל משפט פעם אחת בלבד, ובלי לחזור על רעיונות."),
-        maxTokens: Math.min(len.tok, 700),
-        stream: true,
-        temperature: 0.7,
-        repeatPenalty: 1.25,
-      });
-      final = S.looped && first.length > second.length ? first : second;
-    }
+    const final = S.base.trim();
     $("#out").classList.remove("live");
     setOut(final, !final);
-    const secs = Math.round((Date.now() - t0) / 1000);
-    $("#outMeta").textContent = S.looped
-      ? "המודל התחיל לחזור על עצמו, ולכן הסיכום נעצר. מודל DictaLM גדול יותר נותן תוצאה טובה יותר."
-      : S.cancel
-      ? "הסיכום הופסק באמצע, והטקסט שנוצר עד כה נשמר."
-      : `הסיכום הושלם תוך ${secs} שניות. כדאי לבדוק מספרים ושמות מול המקור.`;
+    const mins = Math.round((Date.now() - t0) / 60000);
+    const took = mins >= 1 ? `${mins} דקות` : `${Math.round((Date.now() - t0) / 1000)} שניות`;
+    $("#outMeta").textContent =
+      (S.cancel ? "הסיכום הופסק, והטקסט שנוצר עד כה נשמר." : `הסיכום הושלם תוך ${took}${sections > 1 ? ` (${sections} חלקים)` : ""}. כדאי לבדוק מספרים ושמות מול המקור.`) +
+      (loops ? ` ב-${loops} מקומות המודל התחיל לחזור על עצמו והטקסט נחתך.` : "");
     if (final) addHistory(final);
   } catch (e) {
     $("#out").classList.remove("live");
-    if (String(e?.message || e).includes("__cancel__")) { toast("הסיכום הופסק"); setOut("הסיכום הופסק.", true); }
-    else { toast(e, true); setOut("", true); }
+    const partial = (S.base || "").trim();
+    if (partial) { setOut(partial, false); $("#outMeta").textContent = "אירעה שגיאה, והטקסט שנוצר עד כה נשמר."; }
+    else setOut("", true);
+    toast(e, true);
   }
+  S.base = "";
   hideProg("#sumProg");
   S.busy = false;
   $("#runBtn").disabled = false;
@@ -515,10 +530,16 @@ function cleanThink(t) {
   if (i >= 0) return t.slice(i + 8).trimStart();
   return t.trimStart().startsWith("<think>") ? "המודל חושב…" : t;
 }
+function renderLive() {
+  const o = $("#out");
+  const near = o.scrollHeight - o.scrollTop - o.clientHeight < 90;
+  o.textContent = (S.base || "") + cleanThink(S.live || "");
+  if (near) o.scrollTop = o.scrollHeight;
+}
 listen("token", (ev) => {
   if (S.live === undefined) return;
   S.live += ev.payload;
-  $("#out").textContent = cleanThink(S.live);
+  renderLive();
 });
 
 // ---------- ייצוא ----------
